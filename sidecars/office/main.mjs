@@ -151,6 +151,137 @@ function unquote(val) {
   return String(val).trim().replace(/^["']+|["']+$/g, '');
 }
 
+function decodeArgString(val) {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === 'string') return parsed;
+    } catch {}
+  }
+  return val;
+}
+
+function normalizeDirPath(p) {
+  const s = unquote(p).replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? s.toLowerCase() : s;
+}
+
+function extractCwdHintFromCmd(cmdLine) {
+  if (!cmdLine || typeof cmdLine !== 'string') return '';
+  const patterns = [
+    /(?:^|[;&|\n])\s*(?:Set-Location|cd|sl|Push-Location)\s+(?:-Path\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;&|\n]+))/i,
+    /\s(?:-C|--cd|--cwd|--add-dir)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|\n]+))/,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(cmdLine);
+    if (m) return normalizeDirPath(m[1] || m[2] || m[3] || '');
+  }
+  return '';
+}
+
+/**
+ * Detects actual external CLI binary invocations (command position only) so string
+ * literals like `'claude-opus-5-5-medium'` inside node/python commands never trigger
+ * false positives.
+ */
+function detectCliInvocations(cmdLine) {
+  const found = new Set();
+  if (!cmdLine || typeof cmdLine !== 'string') return found;
+
+  // Strip PowerShell here-strings (@"..."@ / @'...'@) so prompt bodies never match.
+  const stripped = cmdLine
+    .replace(/@"[\s\S]*?"@/g, ' ')
+    .replace(/@'[\s\S]*?'@/g, ' ');
+
+  // Split into shell segments outside quotes on ;, &&, ||, |, newline.
+  const segments = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i];
+    if (quote) {
+      cur += ch;
+      if (ch === quote && stripped[i - 1] !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    if (ch === '&' && stripped[i + 1] === '&') {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      i += 1;
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur.trim());
+
+  const binMap = {
+    codex: 'codex',
+    copilot: 'copilot',
+    claude: 'claudeCode',
+    opencode: 'opencode',
+    deepseek: 'deepseek',
+    dsh: 'deepseek',
+    deepcode: 'deepseek',
+  };
+
+  for (const seg of segments) {
+    // Strip leading PowerShell call operator `&`, `call`, env assignments (`FOO=bar`), or `npx`.
+    let s = seg.replace(/^\s*(?:&\s+|call\s+)?/i, '');
+    while (/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+/.test(s)) {
+      s = s.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+/, '');
+    }
+    if (/^(?:npx|pnpx)\s+/i.test(s)) {
+      s = s.replace(/^(?:npx|pnpx)\s+(?:--yes\s+|-y\s+)*/i, '');
+    }
+
+    const tokMatch = /^(?:"([^"]+)"|'([^']+)'|([^\s]+))/.exec(s);
+    if (!tokMatch) continue;
+    const rawBin = (tokMatch[1] || tokMatch[2] || tokMatch[3] || '').replace(/\\/g, '/');
+    const base = rawBin.split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat|ps1|sh)$/i, '');
+    if (binMap[base]) {
+      found.add(binMap[base]);
+    }
+  }
+
+  return found;
+}
+
+function matchesCliCalls(timeWindow, sessionFirstTsMs, sessionMtimeMs, sessionCwd) {
+  if (!timeWindow) return true;
+  if (sessionMtimeMs < timeWindow.minMs || sessionMtimeMs > timeWindow.maxMs) return false;
+  const calls = timeWindow.calls;
+  if (!Array.isArray(calls) || calls.length === 0) return true;
+
+  const normSessionCwd = normalizeDirPath(sessionCwd);
+  return calls.some((c) => {
+    // If both command and session report a working directory, they must match.
+    if (c.cwd && normSessionCwd) {
+      const cwdMatch =
+        normSessionCwd === c.cwd ||
+        normSessionCwd.startsWith(`${c.cwd}/`) ||
+        c.cwd.startsWith(`${normSessionCwd}/`);
+      if (!cwdMatch) return false;
+    }
+    // Session must have started near (or stayed active after) this CLI invocation.
+    const startTs = sessionFirstTsMs || sessionMtimeMs;
+    const startedAfterCallWindow = startTs >= c.tsMs - 15_000 && startTs <= c.tsMs + 180_000;
+    const updatedAfterCall = sessionMtimeMs >= c.tsMs - 5_000;
+    return startedAfterCallWindow || (Boolean(c.cwd && normSessionCwd) && updatedAfterCall);
+  });
+}
+
 function cleanPathLabel(raw) {
   const s = unquote(raw);
   if (!s) return '';
@@ -315,6 +446,7 @@ function parseAntigravityEntry(entry, subagentParentMap, lang) {
   let lastTsMs = mtimeMs;
   let inExecPhase = false;
   const cliUsed = { codex: false, copilot: false, claudeCode: false, opencode: false, deepseek: false };
+  const cliCalls = { codex: [], copilot: [], claudeCode: [], opencode: [], deepseek: [] };
   let lastSubagentRole = null;
   let lastSubagentType = 'subagent';
   const history = [];
@@ -414,12 +546,16 @@ function parseAntigravityEntry(entry, subagentParentMap, lang) {
           lastSubagentType = unquote(tc.args?.TypeName) || 'subagent';
         }
         if (tc.name === 'run_command') {
-          const cmdLine = String(tc.args?.CommandLine || '');
-          if (/codex\.exe|\bcodex\b/i.test(cmdLine)) cliUsed.codex = true;
-          if (/\bcopilot\b/i.test(cmdLine)) cliUsed.copilot = true;
-          if (/\bclaude\b/i.test(cmdLine)) cliUsed.claudeCode = true;
-          if (/\bopencode\b/i.test(cmdLine)) cliUsed.opencode = true;
-          if (/\bdeepseek\b|\bdsh\b|\bdeepcode\b/i.test(cmdLine)) cliUsed.deepseek = true;
+          const cmdLine = decodeArgString(tc.args?.CommandLine || '');
+          const detected = detectCliInvocations(cmdLine);
+          if (detected.size > 0) {
+            const callTsMs = !isNaN(ts) ? ts : mtimeMs;
+            const cwdHint = extractCwdHintFromCmd(cmdLine);
+            for (const cliKey of detected) {
+              cliUsed[cliKey] = true;
+              cliCalls[cliKey].push({ tsMs: callTsMs, cwd: cwdHint });
+            }
+          }
         }
         const desc = describeToolAction(tc.name, tc.args, lang);
         pendingCause = { tool: tc.name, label: `${tc.name} → ${desc.techTarget}`.slice(0, 64) };
@@ -484,6 +620,7 @@ function parseAntigravityEntry(entry, subagentParentMap, lang) {
     totalTokens,
     inExecPhase,
     cliUsed,
+    cliCalls,
     history,
     contextWindow: {
       used,
@@ -583,7 +720,8 @@ function scanCodexSessions(nowMs, defaultParentId, timeWindow, lang) {
   const filtered = timeWindow ? files.filter((f) => f.mtimeMs >= timeWindow.minMs && f.mtimeMs <= timeWindow.maxMs) : files;
 
   const agents = [];
-  for (const f of filtered.slice(0, 2)) {
+  for (const f of filtered.slice(0, timeWindow ? 12 : 2)) {
+    if (agents.length >= 2) break;
     const { mtimeMs, lines } = readJsonlSlices(f.full);
     if (!lines.length) continue;
 
@@ -591,6 +729,7 @@ function scanCodexSessions(nowMs, defaultParentId, timeWindow, lang) {
     let sessionId = basename(f.full, '.jsonl').slice(-12);
     let modelName = 'Codex CLI';
     let userTask = '';
+    let sessionCwd = '';
     let totalTokens = 0;
     let firstTsMs = mtimeMs;
     const history = [];
@@ -598,7 +737,10 @@ function scanCodexSessions(nowMs, defaultParentId, timeWindow, lang) {
     for (const item of lines) {
       const ts = item.timestamp ? Date.parse(item.timestamp) : NaN;
       if (!isNaN(ts) && ts < firstTsMs) firstTsMs = ts;
-      if (item.type === 'session_meta' && item.payload?.session_id) sessionId = item.payload.session_id.slice(0, 8);
+      if (item.type === 'session_meta') {
+        if (item.payload?.session_id) sessionId = item.payload.session_id.slice(0, 8);
+        if (item.payload?.cwd) sessionCwd = String(item.payload.cwd);
+      }
       if (item.type === 'event_msg' && item.payload?.type === 'thread_settings_applied' && item.payload?.thread_settings?.model) {
         modelName = String(item.payload.thread_settings.model);
       }
@@ -626,6 +768,8 @@ function scanCodexSessions(nowMs, defaultParentId, timeWindow, lang) {
         });
       }
     }
+
+    if (!matchesCliCalls(timeWindow, firstTsMs, mtimeMs, sessionCwd)) continue;
 
     const isActive = (nowMs - mtimeMs) <= ACTIVE_WINDOW_MS;
     const lastAct = history[history.length - 1];
@@ -676,12 +820,14 @@ function scanCopilotSessions(nowMs, defaultParentId, timeWindow, lang) {
   const filtered = timeWindow ? sessions.filter((s) => s.mtimeMs >= timeWindow.minMs && s.mtimeMs <= timeWindow.maxMs) : sessions;
 
   const agents = [];
-  for (const s of filtered.slice(0, 2)) {
+  for (const s of filtered.slice(0, timeWindow ? 12 : 2)) {
+    if (agents.length >= 2) break;
     const { mtimeMs, lines } = readJsonlSlices(s.evPath);
     if (!lines.length) continue;
 
     let chosenModel = 'Copilot Auto';
     let userPrompt = '';
+    let sessionCwd = '';
     let isShutdown = false;
     let firstTsMs = mtimeMs;
     let totalTokens = 0;
@@ -690,6 +836,7 @@ function scanCopilotSessions(nowMs, defaultParentId, timeWindow, lang) {
     for (const ev of lines) {
       const ts = ev.timestamp ? Date.parse(ev.timestamp) : NaN;
       if (!isNaN(ts) && ts < firstTsMs) firstTsMs = ts;
+      if (ev.type === 'session.start' && ev.data?.context?.cwd) sessionCwd = String(ev.data.context.cwd);
       if (ev.type === 'session.auto_mode_resolved' && ev.data?.chosenModel) chosenModel = ev.data.chosenModel;
       if (ev.type === 'user.message' && typeof ev.data?.content === 'string') {
         userPrompt = ev.data.content.replace(/\s+/g, ' ').trim().slice(0, 88);
@@ -723,6 +870,8 @@ function scanCopilotSessions(nowMs, defaultParentId, timeWindow, lang) {
       }
       if (ev.type === 'session.shutdown') isShutdown = true;
     }
+
+    if (!matchesCliCalls(timeWindow, firstTsMs, mtimeMs, sessionCwd)) continue;
 
     const isActive = !isShutdown && (nowMs - mtimeMs) <= ACTIVE_WINDOW_MS;
     const lastAct = history[history.length - 1];
@@ -760,13 +909,15 @@ function scanClaudeCodeSessions(nowMs, defaultParentId, timeWindow, lang) {
   const filtered = timeWindow ? files.filter((f) => f.mtimeMs >= timeWindow.minMs && f.mtimeMs <= timeWindow.maxMs) : files;
 
   const agents = [];
-  for (const f of filtered.slice(0, 2)) {
+  for (const f of filtered.slice(0, timeWindow ? 12 : 2)) {
+    if (agents.length >= 2) break;
     const { mtimeMs, lines } = readJsonlSlices(f.full);
     if (!lines.length) continue;
 
     const sid = basename(f.full, '.jsonl').slice(0, 8);
     let modelName = 'Claude Code';
     let userPrompt = '';
+    let sessionCwd = '';
     let totalTokens = 0;
     let firstTsMs = mtimeMs;
     const history = [];
@@ -774,6 +925,7 @@ function scanClaudeCodeSessions(nowMs, defaultParentId, timeWindow, lang) {
     for (const ev of lines) {
       const ts = ev.timestamp ? Date.parse(ev.timestamp) : NaN;
       if (!isNaN(ts) && ts < firstTsMs) firstTsMs = ts;
+      if (!sessionCwd && typeof ev.cwd === 'string' && ev.cwd) sessionCwd = ev.cwd;
 
       if (ev.type === 'user' && ev.message?.content) {
         const c = ev.message.content;
@@ -804,6 +956,8 @@ function scanClaudeCodeSessions(nowMs, defaultParentId, timeWindow, lang) {
         }
       }
     }
+
+    if (!matchesCliCalls(timeWindow, firstTsMs, mtimeMs, sessionCwd)) continue;
 
     const isActive = (nowMs - mtimeMs) <= ACTIVE_WINDOW_MS;
     const lastAct = history[history.length - 1];
@@ -1098,15 +1252,21 @@ export function buildLiveSnapshot(currentConvId, scope = 'current', lang = 'en')
 
   const cliAgents = [];
   if (effectiveScope === 'current') {
-    const win = currentSession
-      ? { minMs: currentSession.firstTsMs - 5000, maxMs: Math.max(currentSession.lastTsMs, nowMs) + 120000 }
-      : null;
+    const baseMaxMs = currentSession ? Math.max(currentSession.lastTsMs, nowMs) + 120000 : nowMs + 120000;
+    const makeCliWin = (key) => {
+      if (!currentSession) return null;
+      const calls = currentSession.cliCalls?.[key] || [];
+      const minMs = calls.length
+        ? Math.min(...calls.map((c) => c.tsMs)) - 5000
+        : currentSession.firstTsMs - 5000;
+      return { minMs, maxMs: baseMaxMs, calls };
+    };
     const cu = currentSession?.cliUsed || {};
-    if (cu.codex) cliAgents.push(...scanCodexSessions(nowMs, effectiveParentId, win, effectiveLang));
-    if (cu.copilot) cliAgents.push(...scanCopilotSessions(nowMs, effectiveParentId, win, effectiveLang));
-    if (cu.claudeCode) cliAgents.push(...scanClaudeCodeSessions(nowMs, effectiveParentId, win, effectiveLang));
-    if (cu.opencode) cliAgents.push(...scanOpenCodeSessions(nowMs, effectiveParentId, win, effectiveLang));
-    if (cu.deepseek) cliAgents.push(...scanDeepSeekSessions(nowMs, effectiveParentId, win, effectiveLang));
+    if (cu.codex) cliAgents.push(...scanCodexSessions(nowMs, effectiveParentId, makeCliWin('codex'), effectiveLang));
+    if (cu.copilot) cliAgents.push(...scanCopilotSessions(nowMs, effectiveParentId, makeCliWin('copilot'), effectiveLang));
+    if (cu.claudeCode) cliAgents.push(...scanClaudeCodeSessions(nowMs, effectiveParentId, makeCliWin('claudeCode'), effectiveLang));
+    if (cu.opencode) cliAgents.push(...scanOpenCodeSessions(nowMs, effectiveParentId, makeCliWin('opencode'), effectiveLang));
+    if (cu.deepseek) cliAgents.push(...scanDeepSeekSessions(nowMs, effectiveParentId, makeCliWin('deepseek'), effectiveLang));
   } else {
     cliAgents.push(
       ...scanCodexSessions(nowMs, effectiveParentId, null, effectiveLang),
