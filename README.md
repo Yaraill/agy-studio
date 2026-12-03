@@ -50,6 +50,13 @@ Once installed:
 2. Type `/agy-studio` in any conversation, **or**
 3. Whenever a session launches subagents, `/swarm`, or an external CLI, the bundled rule (`rules/AGENTS.md`) automatically surfaces a clickable `[AGY Studio](sidecar://agy-studio/office/)` pill.
 
+## Works Great With `antigravity-quota-guard`
+
+Pair **AGY Studio** with our companion zero-dependency plugin [**antigravity-quota-guard**](https://github.com/Yaraill/antigravity-quota-guard) for live Orchestrator cache-miss & quota protection:
+
+- **Loose, read-only integration:** AGY Studio automatically checks `~/.gemini/config/plugins/antigravity-quota-guard/plugin.json`, `~/.gemini/config/agy-guard.json`, and `~/.gemini/config/agy-guard-stats.json` (fail-open, zero extra overhead when not installed).
+- **Live Quota Guard card in the Context tab:** Displays active profile/mode (`Active` / `Observe`), blocked or observed duplicate reads with estimated token savings, context/budget warnings, model-swap alerts, and loop brakes right alongside your Context Window timeline.
+
 ## License
 
 MIT © [Yaraill](https://github.com/Yaraill)

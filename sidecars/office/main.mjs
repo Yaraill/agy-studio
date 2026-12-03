@@ -32,6 +32,9 @@ const XDG_DATA = process.env.XDG_DATA_HOME || join(HOME, '.local', 'share');
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || XDG_DATA;
 
 const BRAIN_DIR = join(HOME, '.gemini', 'antigravity', 'brain');
+const QUOTA_GUARD_PLUGIN_JSON = join(HOME, '.gemini', 'config', 'plugins', 'antigravity-quota-guard', 'plugin.json');
+const QUOTA_GUARD_CONFIG_PATH = join(HOME, '.gemini', 'config', 'agy-guard.json');
+const QUOTA_GUARD_STATS_PATH = join(HOME, '.gemini', 'config', 'agy-guard-stats.json');
 const CLAUDE_PROJECTS_DIR = join(HOME, '.claude', 'projects');
 const CODEX_SESSIONS_DIR = join(HOME, '.codex', 'sessions');
 const COPILOT_SESSIONS_DIR = join(HOME, '.copilot', 'session-state');
@@ -454,6 +457,9 @@ function parseAntigravityEntry(entry, subagentParentMap, lang) {
   // Context window telemetry tracking
   let prevCtxUsed = null;
   let prevStepIndex = null;
+  let prevPlannerModel = null;
+  let swapCount = 0;
+  let lastSwap = null;
   let lastInput = 0;
   let lastCacheRead = 0;
   let lastOutput = 0;
@@ -482,6 +488,21 @@ function parseAntigravityEntry(entry, subagentParentMap, lang) {
       if (ctxUsed > 0) {
         const stepTime = fmtHMS(step.created_at || mtimeMs);
         const currIdx = typeof step.step_index === 'number' ? step.step_index : timeline.length;
+        const turnModel = typeof step.model === 'string' && step.model.trim() ? step.model.trim() : null;
+        if (turnModel) {
+          if (prevPlannerModel && turnModel !== prevPlannerModel) {
+            swapCount += 1;
+            const turnIn = inp + cache;
+            const turnHit = turnIn > 0 ? Number(((cache / turnIn) * 100).toFixed(1)) : 0;
+            lastSwap = {
+              from: prevPlannerModel,
+              to: turnModel,
+              cacheHitRate: turnHit,
+              time: stepTime,
+            };
+          }
+          prevPlannerModel = turnModel;
+        }
         timeline.push({ step: currIdx, time: stepTime, used: ctxUsed });
         const stepGap = prevStepIndex !== null ? currIdx - prevStepIndex : 1;
         if (prevCtxUsed !== null && stepGap > 0 && stepGap <= 12) {
@@ -630,6 +651,8 @@ function parseAntigravityEntry(entry, subagentParentMap, lang) {
       lastCacheRead,
       lastOutput,
       cacheHitRate,
+      swapCount,
+      lastSwap,
       totalTurns: timeline.length,
       timeline: timeline.slice(-40),
       topSpikes,
@@ -1155,6 +1178,127 @@ function scanDeepSeekSessions(nowMs, defaultParentId, timeWindow, lang) {
   return agents;
 }
 
+/**
+ * Optional, strictly read-only, fail-open reader for sister plugin `antigravity-quota-guard`.
+ * Returns `{ installed: false, ... }` with minimal overhead if not present.
+ */
+function readQuotaGuardStatus() {
+  const empty = {
+    installed: false,
+    hasStats: false,
+    enabled: false,
+    observeOnly: false,
+    mode: null,
+    version: null,
+    configExists: false,
+    thresholds: null,
+    stats: null,
+    updatedAt: null,
+  };
+
+  try {
+    const pluginExists = existsSync(QUOTA_GUARD_PLUGIN_JSON);
+    const configExists = existsSync(QUOTA_GUARD_CONFIG_PATH);
+    const statsExists = existsSync(QUOTA_GUARD_STATS_PATH);
+    if (!pluginExists && !configExists && !statsExists) return empty;
+
+    let version = null;
+    if (pluginExists) {
+      try {
+        const meta = JSON.parse(readFileSync(QUOTA_GUARD_PLUGIN_JSON, 'utf-8'));
+        if (meta && typeof meta.version === 'string') version = meta.version;
+      } catch {}
+    }
+
+    // Mirror antigravity-quota-guard DEFAULT_CONFIG defaults when agy-guard.json is absent.
+    const cfg = {
+      enabled: true,
+      observeOnly: false,
+      mode: 'balanced',
+      contextWarnTokens: 100_000,
+      sessionWarnUncachedTokens: 500_000,
+      commandOverwrite: false,
+      hardLoopLimit: 0,
+    };
+
+    if (configExists) {
+      try {
+        const raw = JSON.parse(readFileSync(QUOTA_GUARD_CONFIG_PATH, 'utf-8'));
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          if (typeof raw.enabled === 'boolean') cfg.enabled = raw.enabled;
+          if (typeof raw.observeOnly === 'boolean') cfg.observeOnly = raw.observeOnly;
+          if (typeof raw.mode === 'string' && raw.mode.trim()) cfg.mode = raw.mode.trim();
+          if (typeof raw.contextWarnTokens === 'number' && Number.isFinite(raw.contextWarnTokens)) {
+            cfg.contextWarnTokens = Math.trunc(raw.contextWarnTokens);
+          }
+          if (typeof raw.sessionWarnUncachedTokens === 'number' && Number.isFinite(raw.sessionWarnUncachedTokens)) {
+            cfg.sessionWarnUncachedTokens = Math.trunc(raw.sessionWarnUncachedTokens);
+          }
+          if (typeof raw.commandOverwrite === 'boolean') cfg.commandOverwrite = raw.commandOverwrite;
+          if (typeof raw.hardLoopLimit === 'number' && Number.isFinite(raw.hardLoopLimit)) {
+            cfg.hardLoopLimit = Math.trunc(raw.hardLoopLimit);
+          }
+        }
+      } catch {}
+    }
+
+    const toInt = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0);
+    let stats = null;
+    let updatedAt = null;
+    if (statsExists) {
+      try {
+        const rawStats = JSON.parse(readFileSync(QUOTA_GUARD_STATS_PATH, 'utf-8'));
+        if (rawStats && typeof rawStats === 'object' && rawStats.totals && typeof rawStats.totals === 'object') {
+          const t = rawStats.totals;
+          stats = {
+            hookInvocations: toInt(t.hookInvocations),
+            observeOnlyEvents: toInt(t.observeOnlyEvents),
+            duplicateReadsBlocked: toInt(t.duplicateReadsBlocked),
+            duplicateReadsObserved: toInt(t.duplicateReadsObserved),
+            duplicateReadOverrides: toInt(t.duplicateReadOverrides),
+            estSavedReadTokens: toInt(t.estSavedReadTokens),
+            estObservedReadTokens: toInt(t.estObservedReadTokens),
+            commandOverwritesApplied: toInt(t.commandOverwritesApplied),
+            commandOverwritesObserved: toInt(t.commandOverwritesObserved),
+            swarmGatesPrompted: toInt(t.swarmGatesPrompted),
+            swarmGatesObserved: toInt(t.swarmGatesObserved),
+            contextWarnings: toInt(t.contextWarnings),
+            sessionBudgetWarnings: toInt(t.sessionBudgetWarnings),
+            swapAlerts: toInt(t.swapAlerts),
+            loopWarnings: toInt(t.loopWarnings),
+            loopTerminations: toInt(t.loopTerminations),
+            loopTerminationsObserved: toInt(t.loopTerminationsObserved),
+            telemetryGapEvents: toInt(t.telemetryGapEvents),
+            telemetryGapBytes: toInt(t.telemetryGapBytes),
+          };
+          if (typeof rawStats.lastEventAt === 'string') updatedAt = rawStats.lastEventAt;
+          else if (typeof rawStats.firstEventAt === 'string') updatedAt = rawStats.firstEventAt;
+        }
+      } catch {}
+    }
+
+    return {
+      installed: pluginExists,
+      hasStats: Boolean(stats),
+      enabled: cfg.enabled,
+      observeOnly: cfg.observeOnly || cfg.mode === 'observe',
+      mode: cfg.mode,
+      version,
+      configExists,
+      thresholds: {
+        contextWarnTokens: cfg.contextWarnTokens,
+        sessionWarnUncachedTokens: cfg.sessionWarnUncachedTokens,
+        commandOverwrite: cfg.commandOverwrite,
+        hardLoopLimit: cfg.hardLoopLimit,
+      },
+      stats,
+      updatedAt,
+    };
+  } catch {
+    return empty;
+  }
+}
+
 export function buildLiveSnapshot(currentConvId, scope = 'current', lang = 'en') {
   const nowMs = Date.now();
   const effectiveLang = lang === 'tr' ? 'tr' : 'en';
@@ -1295,9 +1439,14 @@ export function buildLiveSnapshot(currentConvId, scope = 'current', lang = 'en')
 
   feed.sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.time.localeCompare(a.time));
 
+  const quotaGuard = readQuotaGuardStatus();
+  const qgEtag = quotaGuard.installed || quotaGuard.hasStats
+    ? `|qg:${quotaGuard.enabled ? 1 : 0}:${quotaGuard.observeOnly ? 1 : 0}:${quotaGuard.mode || ''}:${quotaGuard.stats?.hookInvocations || 0}:${quotaGuard.updatedAt || ''}`
+    : '|qg:0';
+
   const etag = `${effectiveScope}|${effectiveLang}|` + agents
-    .map((a) => `${a.id}:${Math.floor(a.mtimeMs)}:${a.tokens}:${a.contextWindow?.used || 0}:${a.stateKind}`)
-    .join('|');
+    .map((a) => `${a.id}:${Math.floor(a.mtimeMs)}:${a.tokens}:${a.contextWindow?.used || 0}:${a.contextWindow?.swapCount || 0}:${a.stateKind}`)
+    .join('|') + qgEtag;
 
   return {
     timestamp: new Date(nowMs).toISOString(),
@@ -1307,6 +1456,7 @@ export function buildLiveSnapshot(currentConvId, scope = 'current', lang = 'en')
     leadOrchId: leadOrchId || (agents[0]?.id ?? null),
     agents,
     feed: feed.slice(0, 14),
+    quotaGuard,
     etag,
   };
 }
