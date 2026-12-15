@@ -436,6 +436,20 @@ function getContextLimit(modelStr) {
   return 1000000;
 }
 
+const THINKING_SUFFIX_RE = /(?:-(?:tiered|effort|thinking))?-(minimal|low|medium|high|xhigh|max)$/i;
+
+function getModelFamily(modelName) {
+  const lower = String(modelName || '').trim().toLowerCase();
+  const match = lower.match(THINKING_SUFFIX_RE);
+  return match ? lower.slice(0, match.index) : lower;
+}
+
+function classifySwapKind(fromModel, toModel) {
+  const fromFam = getModelFamily(fromModel);
+  const toFam = getModelFamily(toModel);
+  return fromFam && toFam && fromFam === toFam ? 'thinking-tier-shift' : 'model-swap';
+}
+
 function parseAntigravityEntry(entry, subagentParentMap, lang) {
   const { mtimeMs, lines } = readJsonlSlices(entry.logPath);
   if (!lines.length) return null;
@@ -497,6 +511,7 @@ function parseAntigravityEntry(entry, subagentParentMap, lang) {
             lastSwap = {
               from: prevPlannerModel,
               to: turnModel,
+              kind: classifySwapKind(prevPlannerModel, turnModel),
               cacheHitRate: turnHit,
               time: stepTime,
             };
@@ -1192,6 +1207,7 @@ function readQuotaGuardStatus() {
     version: null,
     configExists: false,
     thresholds: null,
+    searchGuard: null,
     stats: null,
     updatedAt: null,
   };
@@ -1210,16 +1226,26 @@ function readQuotaGuardStatus() {
       } catch {}
     }
 
-    // Mirror antigravity-quota-guard DEFAULT_CONFIG defaults when agy-guard.json is absent.
+    // Mirror antigravity-quota-guard v0.4.0 DEFAULT_CONFIG defaults when agy-guard.json is absent.
     const cfg = {
       enabled: true,
       observeOnly: false,
       mode: 'balanced',
       contextWarnTokens: 100_000,
       sessionWarnUncachedTokens: 500_000,
+      dailyUncachedBudgetTokens: 0,
+      weeklyUncachedBudgetTokens: 0,
+      idleColdCacheWarnMinutes: 20,
       commandOverwrite: false,
       hardLoopLimit: 0,
+      searchGuard: {
+        enabled: true,
+        observeOnly: true,
+      },
     };
+
+    const toNonNegIntOrKeep = (val, fallback) =>
+      typeof val === 'number' && Number.isFinite(val) && val >= 0 ? Math.trunc(val) : fallback;
 
     if (configExists) {
       try {
@@ -1228,15 +1254,16 @@ function readQuotaGuardStatus() {
           if (typeof raw.enabled === 'boolean') cfg.enabled = raw.enabled;
           if (typeof raw.observeOnly === 'boolean') cfg.observeOnly = raw.observeOnly;
           if (typeof raw.mode === 'string' && raw.mode.trim()) cfg.mode = raw.mode.trim();
-          if (typeof raw.contextWarnTokens === 'number' && Number.isFinite(raw.contextWarnTokens)) {
-            cfg.contextWarnTokens = Math.trunc(raw.contextWarnTokens);
-          }
-          if (typeof raw.sessionWarnUncachedTokens === 'number' && Number.isFinite(raw.sessionWarnUncachedTokens)) {
-            cfg.sessionWarnUncachedTokens = Math.trunc(raw.sessionWarnUncachedTokens);
-          }
+          cfg.contextWarnTokens = toNonNegIntOrKeep(raw.contextWarnTokens, cfg.contextWarnTokens);
+          cfg.sessionWarnUncachedTokens = toNonNegIntOrKeep(raw.sessionWarnUncachedTokens, cfg.sessionWarnUncachedTokens);
+          cfg.dailyUncachedBudgetTokens = toNonNegIntOrKeep(raw.dailyUncachedBudgetTokens, cfg.dailyUncachedBudgetTokens);
+          cfg.weeklyUncachedBudgetTokens = toNonNegIntOrKeep(raw.weeklyUncachedBudgetTokens, cfg.weeklyUncachedBudgetTokens);
+          cfg.idleColdCacheWarnMinutes = toNonNegIntOrKeep(raw.idleColdCacheWarnMinutes, cfg.idleColdCacheWarnMinutes);
           if (typeof raw.commandOverwrite === 'boolean') cfg.commandOverwrite = raw.commandOverwrite;
-          if (typeof raw.hardLoopLimit === 'number' && Number.isFinite(raw.hardLoopLimit)) {
-            cfg.hardLoopLimit = Math.trunc(raw.hardLoopLimit);
+          cfg.hardLoopLimit = toNonNegIntOrKeep(raw.hardLoopLimit, cfg.hardLoopLimit);
+          if (raw.searchGuard && typeof raw.searchGuard === 'object' && !Array.isArray(raw.searchGuard)) {
+            if (typeof raw.searchGuard.enabled === 'boolean') cfg.searchGuard.enabled = raw.searchGuard.enabled;
+            if (typeof raw.searchGuard.observeOnly === 'boolean') cfg.searchGuard.observeOnly = raw.searchGuard.observeOnly;
           }
         }
       } catch {}
@@ -1258,12 +1285,16 @@ function readQuotaGuardStatus() {
             duplicateReadOverrides: toInt(t.duplicateReadOverrides),
             estSavedReadTokens: toInt(t.estSavedReadTokens),
             estObservedReadTokens: toInt(t.estObservedReadTokens),
+            duplicateSearchesObserved: toInt(t.duplicateSearchesObserved),
+            duplicateSearchesBlocked: toInt(t.duplicateSearchesBlocked),
+            duplicateSearchOverrides: toInt(t.duplicateSearchOverrides),
             commandOverwritesApplied: toInt(t.commandOverwritesApplied),
             commandOverwritesObserved: toInt(t.commandOverwritesObserved),
             swarmGatesPrompted: toInt(t.swarmGatesPrompted),
             swarmGatesObserved: toInt(t.swarmGatesObserved),
             contextWarnings: toInt(t.contextWarnings),
             sessionBudgetWarnings: toInt(t.sessionBudgetWarnings),
+            idleColdCacheWarnings: toInt(t.idleColdCacheWarnings),
             swapAlerts: toInt(t.swapAlerts),
             loopWarnings: toInt(t.loopWarnings),
             loopTerminations: toInt(t.loopTerminations),
@@ -1288,8 +1319,15 @@ function readQuotaGuardStatus() {
       thresholds: {
         contextWarnTokens: cfg.contextWarnTokens,
         sessionWarnUncachedTokens: cfg.sessionWarnUncachedTokens,
+        dailyUncachedBudgetTokens: cfg.dailyUncachedBudgetTokens,
+        weeklyUncachedBudgetTokens: cfg.weeklyUncachedBudgetTokens,
+        idleColdCacheWarnMinutes: cfg.idleColdCacheWarnMinutes,
         commandOverwrite: cfg.commandOverwrite,
         hardLoopLimit: cfg.hardLoopLimit,
+      },
+      searchGuard: {
+        enabled: cfg.searchGuard.enabled,
+        observeOnly: cfg.searchGuard.observeOnly,
       },
       stats,
       updatedAt,
@@ -1441,11 +1479,11 @@ export function buildLiveSnapshot(currentConvId, scope = 'current', lang = 'en')
 
   const quotaGuard = readQuotaGuardStatus();
   const qgEtag = quotaGuard.installed || quotaGuard.hasStats
-    ? `|qg:${quotaGuard.enabled ? 1 : 0}:${quotaGuard.observeOnly ? 1 : 0}:${quotaGuard.mode || ''}:${quotaGuard.stats?.hookInvocations || 0}:${quotaGuard.updatedAt || ''}`
+    ? `|qg:${quotaGuard.enabled ? 1 : 0}:${quotaGuard.observeOnly ? 1 : 0}:${quotaGuard.mode || ''}:${quotaGuard.version || ''}:${quotaGuard.thresholds?.idleColdCacheWarnMinutes || 0}:${quotaGuard.thresholds?.dailyUncachedBudgetTokens || 0}:${quotaGuard.thresholds?.weeklyUncachedBudgetTokens || 0}:${quotaGuard.searchGuard?.enabled ? 1 : 0}:${quotaGuard.searchGuard?.observeOnly ? 1 : 0}:${quotaGuard.stats?.hookInvocations || 0}:${quotaGuard.stats?.duplicateSearchesObserved || 0}:${quotaGuard.stats?.duplicateSearchesBlocked || 0}:${quotaGuard.stats?.idleColdCacheWarnings || 0}:${quotaGuard.updatedAt || ''}`
     : '|qg:0';
 
   const etag = `${effectiveScope}|${effectiveLang}|` + agents
-    .map((a) => `${a.id}:${Math.floor(a.mtimeMs)}:${a.tokens}:${a.contextWindow?.used || 0}:${a.contextWindow?.swapCount || 0}:${a.stateKind}`)
+    .map((a) => `${a.id}:${Math.floor(a.mtimeMs)}:${a.tokens}:${a.contextWindow?.used || 0}:${a.contextWindow?.swapCount || 0}:${a.contextWindow?.lastSwap?.kind || ''}:${a.stateKind}`)
     .join('|') + qgEtag;
 
   return {

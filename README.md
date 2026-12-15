@@ -52,10 +52,10 @@ Once installed:
 
 ## Works Great With `antigravity-quota-guard`
 
-Pair **AGY Studio** with our companion zero-dependency plugin [**antigravity-quota-guard**](https://github.com/Yaraill/antigravity-quota-guard) for live Orchestrator cache-miss & quota protection:
+Pair **AGY Studio** with our companion zero-dependency plugin [**antigravity-quota-guard**](https://github.com/Yaraill/antigravity-quota-guard) (`v0.4.0+`) for live Orchestrator cache-miss & quota protection:
 
-- **Loose, read-only integration:** AGY Studio automatically checks `~/.gemini/config/plugins/antigravity-quota-guard/plugin.json`, `~/.gemini/config/agy-guard.json`, and `~/.gemini/config/agy-guard-stats.json` (fail-open, zero extra overhead when not installed).
-- **Live Quota Guard card in the Context tab:** Displays active profile/mode (`Active` / `Observe`), blocked or observed duplicate reads with estimated token savings, context/budget warnings, model-swap alerts, and loop brakes right alongside your Context Window timeline.
+- **Loose, read-only integration:** AGY Studio automatically checks `~/.gemini/config/plugins/antigravity-quota-guard/plugin.json`, `~/.gemini/config/agy-guard.json`, and `~/.gemini/config/agy-guard-stats.json` (fail-open, zero extra overhead when not installed, no archive scanning).
+- **Live Quota Guard card in the Context tab:** Displays active profile/mode (`Active` / `Observe`), blocked or observed duplicate reads with estimated token savings, duplicate search guard counters, idle cold-cache warnings, optional local daily/weekly uncached token thresholds (clearly marked as local limits, not official quota), context/budget warnings, swap alerts, and loop brakes alongside your Context Window timeline and thinking-tier vs. cross-model swap indicators.
 
 ## License
 
