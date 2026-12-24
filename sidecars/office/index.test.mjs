@@ -1,0 +1,467 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const HTML_PATH = join(__dirname, 'index.html');
+const HTML_SRC = readFileSync(HTML_PATH, 'utf-8');
+
+function decodeHtmlAttr(val) {
+  return String(val)
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function createMockElement(id = '') {
+  const listeners = new Map();
+  const classes = new Set();
+  const el = {
+    id,
+    innerHTML: '',
+    textContent: '',
+    className: '',
+    style: {},
+    dataset: {},
+    attributes: {},
+    offsetWidth: 200,
+    offsetHeight: 36,
+    onclick: null,
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          if (classes.has(c)) classes.delete(c);
+          else classes.add(c);
+        } else if (force) {
+          classes.add(c);
+        } else {
+          classes.delete(c);
+        }
+      },
+      contains: (c) => classes.has(c),
+    },
+    setAttribute: (k, v) => { el.attributes[k] = String(v); },
+    getBoundingClientRect: () => ({ left: 10, top: 40, width: 100, height: 20, bottom: 60 }),
+    addEventListener: (evt, fn) => {
+      if (!listeners.has(evt)) listeners.set(evt, []);
+      listeners.get(evt).push(fn);
+    },
+    dispatchEvent: (evt, payload = {}) => {
+      for (const fn of listeners.get(evt) || []) fn(payload);
+    },
+    querySelectorAll: (selector) => {
+      if (selector === '[data-agent-id]') {
+        const matches = [];
+        const re = /data-agent-id="([^"]*)"/g;
+        let m;
+        while ((m = re.exec(el.innerHTML)) !== null) {
+          const btn = createMockElement();
+          btn.dataset.agentId = decodeHtmlAttr(m[1]);
+          matches.push(btn);
+        }
+        el._lastAgentButtons = matches;
+        return matches;
+      }
+      return [];
+    },
+  };
+  return el;
+}
+
+function loadWebviewRuntime() {
+  const scriptMatches = [...HTML_SRC.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(scriptMatches.length, 1, 'Expected a single inline <script> block in index.html');
+  const scriptBody = scriptMatches[0][1];
+
+  const hook = `
+      globalThis.__testExports = {
+        state,
+        escapeHtml,
+        safeCssColor,
+        buildPixelWorkstationSVG,
+        buildTimelineChartSVG,
+        renderWorkstationButton,
+        renderStudioView,
+        renderMapView,
+        renderInspector,
+        renderFeed,
+        renderQuotaGuardCard,
+        renderContextView,
+        renderAll,
+        showTooltip,
+        elTooltip,
+        t,
+      };
+    })();
+  `;
+  const instrumented = scriptBody.replace(/\}\)\(\);\s*$/, hook);
+  assert.notEqual(instrumented, scriptBody, 'Failed to instrument inline script IIFE');
+
+  const elements = new Map();
+  const getEl = (id) => {
+    if (!elements.has(id)) elements.set(id, createMockElement(id));
+    return elements.get(id);
+  };
+
+  const docListeners = new Map();
+  const document = {
+    documentElement: { lang: 'en' },
+    body: {
+      children: [],
+      appendChild(node) { this.children.push(node); return node; },
+    },
+    getElementById: getEl,
+    createElement: () => createMockElement(),
+    querySelectorAll: () => [],
+    addEventListener: (evt, fn) => {
+      if (!docListeners.has(evt)) docListeners.set(evt, []);
+      docListeners.get(evt).push(fn);
+    },
+  };
+
+  const context = {
+    document,
+    window: {
+      location: { search: '' },
+      innerWidth: 800,
+      addEventListener: () => {},
+    },
+    navigator: { language: 'en-US' },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    URLSearchParams,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    fetch: async () => ({ ok: false }),
+    console,
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Map,
+    RegExp,
+    isNaN,
+  };
+  context.globalThis = context;
+
+  vm.runInNewContext(instrumented, context);
+  return { exports: context.__testExports, elements };
+}
+
+const CANARY = '<span data-xss-canary="1">x</span>';
+const ATTR_BREAKOUT = '"><img src=x onerror=alert(1)>';
+const QUOTE_MIX = `a&b<c>d"e'f`;
+
+function buildAdversarialFixture() {
+  const orchId = `orch-${ATTR_BREAKOUT}'&1`;
+  const childId = `child-${CANARY}"'&2`;
+  const idleId = `idle-${CANARY}'&3`;
+
+  const swarmExtras = Array.from({ length: 5 }, (_, i) => ({
+    id: `swarm-${i}-"${CANARY}'`,
+    name: `Swarm ${i} ${CANARY}`,
+    modelBadge: `Model ${CANARY}`,
+    role: `Worker ${QUOTE_MIX}`,
+    provider: 'antigravity',
+    providerLabel: `Antigravity ${CANARY}`,
+    category: 'swarm',
+    status: 'active',
+    stateKind: 'exec',
+    humanStatus: `Coding ${CANARY}`,
+    humanSummary: `Reading dir/canary${CANARY}.txt`,
+    tool: `read_file${CANARY}`,
+    target: `dir/canary${CANARY}.txt`,
+    thinking: `Thinking ${CANARY}`,
+    tokens: 12000 + i * 100,
+    elapsedSec: 42,
+    shirtColor: i === 0 ? '#ff0000" onload="alert(1)' : '#06b6d4',
+    parentId: orchId,
+    parentName: `Lead ${CANARY}`,
+    propType: 'plant',
+    history: [],
+  }));
+
+  const agents = [
+    {
+      id: orchId,
+      name: `Argon ${CANARY}`,
+      modelBadge: `Gemini 4 ${ATTR_BREAKOUT}`,
+      role: `Orchestrator ${CANARY}`,
+      provider: 'antigravity',
+      providerLabel: `Antigravity ${CANARY}`,
+      category: 'orchestrator',
+      status: 'active',
+      stateKind: 'plan',
+      humanStatus: `Planning ${CANARY}`,
+      humanSummary: `Reading dir/canary${CANARY}.txt`,
+      handoffNote: `Handoff ${ATTR_BREAKOUT}`,
+      tool: `read_file${CANARY}`,
+      target: `dir/canary${CANARY}.txt`,
+      thinking: `Inspecting ${CANARY}`,
+      tokens: 64200,
+      elapsedSec: 134,
+      shirtColor: 'url(javascript:alert(1))',
+      parentId: null,
+      parentName: null,
+      propType: 'board',
+      history: [
+        {
+          time: `14:52:10${CANARY}`,
+          summary: `Reading dir/canary${CANARY}.txt`,
+          tech: `read_file → dir/canary${ATTR_BREAKOUT}.txt`,
+        },
+      ],
+      contextWindow: {
+        used: 178400,
+        limit: 1000000,
+        percent: 75.5,
+        lastInput: 4120,
+        lastCacheRead: 173100,
+        lastOutput: 1180,
+        cacheHitRate: 97.7,
+        swapCount: 2,
+        lastSwap: {
+          from: `model-a${ATTR_BREAKOUT}`,
+          to: `model-b${CANARY}`,
+          kind: 'model-swap',
+          cacheHitRate: 25.0,
+          time: `14:49:12${CANARY}`,
+        },
+        totalTurns: 12,
+        timeline: [
+          { step: 1, time: '14:40:00', used: 38200 },
+          { step: 2, time: '14:45:00', used: 178400 },
+        ],
+        topSpikes: [
+          {
+            delta: 29300,
+            tool: 'read_file',
+            label: `read_file → dir/canary${CANARY}.txt`,
+            time: '14:46:40',
+          },
+        ],
+      },
+    },
+    {
+      id: childId,
+      name: `Child ${ATTR_BREAKOUT}`,
+      modelBadge: `Hydrogen ${CANARY}`,
+      role: `Executor ${CANARY}`,
+      provider: 'codex',
+      providerLabel: 'Codex CLI',
+      category: 'cli',
+      status: 'active',
+      stateKind: 'exec',
+      humanStatus: `Running ${CANARY}`,
+      humanSummary: `Editing ${ATTR_BREAKOUT}`,
+      tool: `edit_file${CANARY}`,
+      target: `src/${ATTR_BREAKOUT}.ts`,
+      thinking: `Thinking ${CANARY}`,
+      tokens: 15000,
+      elapsedSec: 20,
+      shirtColor: '#10b981',
+      parentId: orchId,
+      parentName: `Argon ${CANARY}`,
+      propType: 'terminal',
+      history: [],
+    },
+    {
+      id: idleId,
+      name: `Idle ${CANARY}`,
+      modelBadge: `Model ${QUOTE_MIX}`,
+      role: `Idle ${CANARY}`,
+      provider: 'copilot',
+      providerLabel: 'Copilot CLI',
+      category: 'swarm',
+      status: 'idle',
+      stateKind: 'idle',
+      humanStatus: `Idle ${ATTR_BREAKOUT}`,
+      humanSummary: `Waiting ${CANARY}`,
+      tool: 'idle',
+      target: '',
+      thinking: '',
+      tokens: 500,
+      elapsedSec: 10,
+      shirtColor: '#8b5cf6',
+      parentId: null,
+      parentName: null,
+      propType: 'coffee',
+      history: [],
+    },
+    ...swarmExtras,
+  ];
+
+  const feed = [
+    {
+      time: `14:52:27${CANARY}`,
+      agentId: orchId,
+      agentName: `Argon ${CANARY}`,
+      stateKind: 'plan',
+      summary: `Reading dir/canary${CANARY}.txt`,
+      tech: `read_file → dir/canary${ATTR_BREAKOUT}.txt`,
+    },
+  ];
+
+  const quotaGuard = {
+    installed: true,
+    hasStats: true,
+    enabled: true,
+    observeOnly: false,
+    mode: `balanced${ATTR_BREAKOUT}`,
+    version: `0.4.0${CANARY}`,
+    updatedAt: '2026-12-24T00:00:00Z',
+    thresholds: {
+      dailyUncachedBudgetTokens: 2000000,
+      weeklyUncachedBudgetTokens: 10000000,
+      idleColdCacheWarnMinutes: 20,
+    },
+    searchGuard: { enabled: true, observeOnly: true },
+    stats: {
+      hookInvocations: 149,
+      duplicateReadsBlocked: 4,
+      duplicateReadsObserved: 0,
+      estSavedReadTokens: 18400,
+      estObservedReadTokens: 0,
+      duplicateSearchesObserved: 3,
+      duplicateSearchesBlocked: 0,
+      contextWarnings: 3,
+      sessionBudgetWarnings: 2,
+      idleColdCacheWarnings: 2,
+      swapAlerts: 2,
+      loopWarnings: 1,
+      loopTerminations: 0,
+      loopTerminationsObserved: 0,
+    },
+  };
+
+  return { orchId, childId, idleId, agents, feed, quotaGuard };
+}
+
+function assertNoRawInjection(html, contextLabel) {
+  assert.ok(!html.includes(CANARY), `${contextLabel}: raw canary HTML tag must not appear`);
+  assert.ok(!html.includes('<img src=x onerror=alert(1)>'), `${contextLabel}: raw img onerror tag must not appear`);
+  assert.ok(!html.includes('onload="alert(1)'), `${contextLabel}: raw SVG attribute breakout must not appear`);
+  assert.ok(!html.includes('javascript:alert(1)'), `${contextLabel}: javascript: URI must not appear`);
+}
+
+test('index.html includes restrictive CSP meta tag and removes local escAttr', () => {
+  assert.match(HTML_SRC, /<meta\s+http-equiv="Content-Security-Policy"\s+content="[^"]*default-src 'self'[^"]*object-src 'none'[^"]*base-uri 'none'[^"]*"/i);
+  assert.ok(!HTML_SRC.includes('escAttr'), 'Incomplete local escAttr should be removed in favor of escapeHtml');
+});
+
+test('escapeHtml escapes &, <, >, ", and \' safely', () => {
+  const { exports } = loadWebviewRuntime();
+  assert.equal(exports.escapeHtml(`a&b<c>d"e'f`), 'a&amp;b&lt;c&gt;d&quot;e&#39;f');
+  assert.equal(exports.escapeHtml(null), '');
+  assert.equal(exports.escapeHtml(undefined), '');
+  assert.equal(exports.escapeHtml(42), '42');
+});
+
+test('safeCssColor allows only safe hex colors and allowlisted CSS variables', () => {
+  const { exports } = loadWebviewRuntime();
+  assert.equal(exports.safeCssColor('#38bdf8'), '#38bdf8');
+  assert.equal(exports.safeCssColor('#abc'), '#abc');
+  assert.equal(exports.safeCssColor('var(--primary)'), 'var(--primary)');
+  assert.equal(exports.safeCssColor('var(--error)'), 'var(--error)');
+
+  assert.equal(exports.safeCssColor('#ff0000" onclick="alert(1)', '#38bdf8'), '#38bdf8');
+  assert.equal(exports.safeCssColor('url(javascript:alert(1))', '#38bdf8'), '#38bdf8');
+  assert.equal(exports.safeCssColor('var(--unknown)', '#38bdf8'), '#38bdf8');
+  assert.equal(exports.safeCssColor('red; background:url(x)', '#38bdf8'), '#38bdf8');
+  assert.equal(exports.safeCssColor(null, '#38bdf8'), '#38bdf8');
+});
+
+test('all rendering functions escape untrusted telemetry in EN and TR modes', () => {
+  for (const lang of ['en', 'tr']) {
+    const { exports, elements } = loadWebviewRuntime();
+    const fixture = buildAdversarialFixture();
+
+    exports.state.lang = lang;
+    exports.state.leadOrchId = fixture.orchId;
+    exports.state.selectedId = fixture.orchId;
+    exports.state.agents = fixture.agents;
+    exports.state.feed = fixture.feed;
+    exports.state.quotaGuard = fixture.quotaGuard;
+
+    // 1. renderWorkstationButton
+    const btnHtml = exports.renderWorkstationButton(fixture.agents[0]);
+    assertNoRawInjection(btnHtml, `[${lang}] renderWorkstationButton`);
+    assert.ok(btnHtml.includes('&lt;span data-xss-canary=&quot;1&quot;&gt;x&lt;/span&gt;'));
+    assert.ok(btnHtml.includes('fill="#38bdf8"'), 'Invalid shirtColor should fall back to safe default');
+
+    // 2. renderStudioView (includes collapsed overflow compact pills for >4 swarm agents)
+    exports.renderStudioView();
+    const studioHtml = elements.get('studio-view').innerHTML;
+    assertNoRawInjection(studioHtml, `[${lang}] renderStudioView`);
+    assert.ok(studioHtml.includes('&lt;span data-xss-canary=&quot;1&quot;&gt;x&lt;/span&gt;'));
+
+    // 3. renderMapView
+    exports.renderMapView();
+    const mapHtml = elements.get('map-view').innerHTML;
+    assertNoRawInjection(mapHtml, `[${lang}] renderMapView`);
+    assert.ok(mapHtml.includes('&lt;span data-xss-canary=&quot;1&quot;&gt;x&lt;/span&gt;'));
+
+    // 4. renderInspector
+    exports.renderInspector();
+    const historyHtml = elements.get('insp-history').innerHTML;
+    assertNoRawInjection(historyHtml, `[${lang}] renderInspector`);
+    assert.ok(historyHtml.includes('&lt;span data-xss-canary=&quot;1&quot;&gt;x&lt;/span&gt;'));
+    // textContent fields must remain raw (not double-escaped)
+    assert.ok(elements.get('insp-human-summary').textContent.includes(CANARY));
+
+    // 5. renderFeed
+    exports.renderFeed();
+    const feedHtml = elements.get('live-feed').innerHTML;
+    assertNoRawInjection(feedHtml, `[${lang}] renderFeed`);
+    assert.ok(feedHtml.includes('&lt;span data-xss-canary=&quot;1&quot;&gt;x&lt;/span&gt;'));
+
+    // 6. renderQuotaGuardCard
+    const qgHtml = exports.renderQuotaGuardCard(exports.t());
+    assertNoRawInjection(qgHtml, `[${lang}] renderQuotaGuardCard`);
+    assert.ok(qgHtml.includes('v0.4.0&lt;span data-xss-canary=&quot;1&quot;&gt;x&lt;/span&gt;'));
+    assert.ok(qgHtml.includes('balanced&quot;&gt;&lt;img src=x onerror=alert(1)&gt;'));
+
+    // 7. renderContextView
+    exports.renderContextView();
+    const ctxHtml = elements.get('context-view').innerHTML;
+    assertNoRawInjection(ctxHtml, `[${lang}] renderContextView`);
+    assert.ok(ctxHtml.includes('&lt;span data-xss-canary=&quot;1&quot;&gt;x&lt;/span&gt;'));
+    assert.ok(ctxHtml.includes('model-a&quot;&gt;&lt;img src=x onerror=alert(1)&gt;'));
+  }
+});
+
+test('data-agent-id click binding and [data-tip] tooltip work with special characters', () => {
+  const { exports, elements } = loadWebviewRuntime();
+  const fixture = buildAdversarialFixture();
+
+  exports.state.leadOrchId = fixture.orchId;
+  exports.state.selectedId = fixture.orchId;
+  exports.state.agents = fixture.agents;
+  exports.state.feed = fixture.feed;
+  exports.state.quotaGuard = fixture.quotaGuard;
+
+  exports.renderStudioView();
+  const studioButtons = elements.get('studio-view')._lastAgentButtons;
+  const childBtn = studioButtons.find((b) => b.dataset.agentId === fixture.childId);
+  assert.ok(childBtn, 'Child button with special-character data-agent-id should be found and decoded');
+
+  childBtn.dispatchEvent('click');
+  assert.equal(exports.state.selectedId, fixture.childId, 'Clicking button should select exact raw agent ID');
+
+  // Verify tooltip assigns textContent (never innerHTML)
+  const tipTarget = createMockElement();
+  tipTarget.dataset.tip = `Swap: ${CANARY} & ${ATTR_BREAKOUT}`;
+  exports.showTooltip(tipTarget);
+  assert.equal(exports.elTooltip.textContent, tipTarget.dataset.tip);
+  assert.equal(exports.elTooltip.innerHTML, '');
+});
