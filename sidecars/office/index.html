@@ -454,9 +454,9 @@
 
     <!-- 2. MAIN STAGE -->
     <main class="panel">
-      <div id="studio-view" style="display:flex; flex-direction:column; gap:10px;"></div>
-      <div id="map-view" class="hidden" style="display:flex; flex-direction:column; gap:10px;"></div>
-      <div id="context-view" class="hidden" style="display:flex; flex-direction:column; gap:10px;"></div>
+      <div id="studio-view" tabindex="-1" style="display:flex; flex-direction:column; gap:10px;"></div>
+      <div id="map-view" tabindex="-1" class="hidden" style="display:flex; flex-direction:column; gap:10px;"></div>
+      <div id="context-view" tabindex="-1" class="hidden" style="display:flex; flex-direction:column; gap:10px;"></div>
     </main>
 
     <!-- 3. BOTTOM PANEL -->
@@ -470,7 +470,7 @@
       </div>
 
       <!-- Tab 1: Selected Agent -->
-      <div id="panel-selected" style="padding: 12px; display:flex; flex-direction:column; gap:10px;">
+      <div id="panel-selected" tabindex="-1" style="padding: 12px; display:flex; flex-direction:column; gap:10px;">
         <div class="row-between">
           <div class="row-center">
             <span id="insp-dot" class="dot" style="background: var(--primary);"></span>
@@ -512,7 +512,7 @@
           <span id="lbl-feed-title">Recent actions across agents</span>
           <span id="lbl-feed-hint">Click a row to inspect</span>
         </div>
-        <div id="live-feed" style="display:flex; flex-direction:column; gap:6px;"></div>
+        <div id="live-feed" tabindex="-1" style="display:flex; flex-direction:column; gap:6px;"></div>
       </div>
     </section>
 
@@ -1081,211 +1081,563 @@
         elDemoStatusLabel.textContent = state.mode === 'live' ? d.liveConnected : d.demoActive;
       }
 
-      function renderWorkstationButton(agent) {
+      // Zero-dependency keyed DOM reconciliation & focus preservation helpers
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+
+      function setText(node, value) {
+        const str = value == null ? '' : String(value);
+        if (node.textContent !== str) node.textContent = str;
+      }
+
+      function setAttr(el, name, value) {
+        if (value == null || value === false) {
+          if (el.hasAttribute(name)) el.removeAttribute(name);
+          return;
+        }
+        const str = String(value);
+        if (el.getAttribute(name) !== str) el.setAttribute(name, str);
+      }
+
+      function setStyleProp(el, prop, value) {
+        const str = value == null ? '' : String(value);
+        if (el.style[prop] !== str) el.style[prop] = str;
+      }
+
+      function setClassName(el, cls) {
+        if (el.className !== cls) el.className = cls;
+      }
+
+      function createEl(tag, className, styleText) {
+        const el = document.createElement(tag);
+        if (className) el.className = className;
+        if (styleText) el.style.cssText = styleText;
+        return el;
+      }
+
+      function createTipLabel(tag, className, styleText, focusable) {
+        const el = createEl(tag, className, styleText);
+        if (focusable) el.tabIndex = 0;
+        const textNode = document.createTextNode('');
+        const icon = createEl('span', 'tip-icon');
+        icon.textContent = '?';
+        el.appendChild(textNode);
+        el.appendChild(icon);
+        el._textNode = textNode;
+        return el;
+      }
+
+      function updateTipLabel(el, text, tipText) {
+        setText(el._textNode, text);
+        if (tipText !== undefined) {
+          if (tipText) setAttr(el, 'data-tip', tipText);
+          else setAttr(el, 'data-tip', null);
+        }
+      }
+
+      function isElementVisible(el) {
+        return Boolean(el && el.isConnected && !el.closest('.hidden'));
+      }
+
+      function getFocusableControls(container) {
+        return Array.from(container.querySelectorAll('button:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+          .filter((el) => isElementVisible(el));
+      }
+
+      function withFocusPreservation(container, renderFn) {
+        const activeEl = document.activeElement;
+        const hadFocus = Boolean(
+          activeEl &&
+          activeEl !== container &&
+          container.contains(activeEl) &&
+          isElementVisible(container)
+        );
+        let prevIndex = -1;
+        if (hadFocus) {
+          prevIndex = getFocusableControls(container).indexOf(activeEl);
+        }
+
+        renderFn();
+
+        if (!hadFocus || !isElementVisible(container)) return;
+        if (isElementVisible(activeEl)) {
+          if (document.activeElement !== activeEl) {
+            activeEl.focus({ preventScroll: true });
+          }
+          return;
+        }
+
+        const surviving = getFocusableControls(container);
+        if (surviving.length > 0) {
+          const nextIdx = prevIndex >= 0 ? Math.min(prevIndex, surviving.length - 1) : 0;
+          surviving[nextIdx].focus({ preventScroll: true });
+        } else {
+          if (!container.hasAttribute('tabindex')) container.setAttribute('tabindex', '-1');
+          container.focus({ preventScroll: true });
+        }
+      }
+
+      function reconcileKeyedChildren(parent, items, getKey, createNode, updateNode) {
+        const existingByKey = new Map();
+        const children = Array.from(parent.children);
+        const nextKeys = new Set();
+
+        for (let i = 0; i < items.length; i++) {
+          nextKeys.add(String(getKey(items[i], i)));
+        }
+
+        for (let i = 0; i < children.length; i++) {
+          const child = children[i];
+          const k = child.dataset ? child.dataset.key : undefined;
+          if (k !== undefined && nextKeys.has(k) && !existingByKey.has(k)) {
+            existingByKey.set(k, child);
+          } else {
+            parent.removeChild(child);
+          }
+        }
+
+        let cursor = parent.firstElementChild;
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          const key = String(getKey(item, i));
+          let node = existingByKey.get(key);
+          if (!node) {
+            node = createNode(item, i);
+            node.dataset.key = key;
+          }
+          updateNode(node, item, i);
+          if (node !== cursor) {
+            parent.insertBefore(node, cursor);
+          } else {
+            cursor = cursor.nextElementSibling;
+          }
+        }
+      }
+
+      function createWorkstationButton() {
+        const btn = createEl('button', 'desk-card');
+        btn.type = 'button';
+
+        const svgSlot = createEl('span', '', 'display:contents;');
+        const body = createEl('div', 'desk-body');
+
+        const topRow = createEl('div', 'row-between', 'flex-wrap:nowrap;');
+        const nameEl = createEl('span', 'truncate', 'font-weight:600; font-size:12px;');
+        const statusPill = createEl('span', 'status-pill');
+        const dotEl = createEl('span', 'dot', 'width:6px; height:6px;');
+        const statusText = document.createTextNode('');
+        statusPill.appendChild(dotEl);
+        statusPill.appendChild(statusText);
+        topRow.appendChild(nameEl);
+        topRow.appendChild(statusPill);
+
+        const summaryEl = createEl('div', 'truncate', 'font-size:12px;');
+
+        const footRow = createEl('div', 'row-between mono muted', 'font-size:11px; flex-wrap:nowrap;');
+        const modelEl = createEl('span', 'truncate');
+        const ownerEl = createEl('span', '', 'flex-shrink:0;');
+        footRow.appendChild(modelEl);
+        footRow.appendChild(ownerEl);
+
+        body.appendChild(topRow);
+        body.appendChild(summaryEl);
+        body.appendChild(footRow);
+
+        btn.appendChild(svgSlot);
+        btn.appendChild(body);
+
+        btn._refs = { svgSlot, nameEl, dotEl, statusText, summaryEl, modelEl, ownerEl };
+        btn._svgSig = '';
+        return btn;
+      }
+
+      function updateWorkstationButton(btn, agent) {
         const d = t();
         const isSel = state.selectedId === agent.id;
         const isLeadOrch = state.leadOrchId === agent.id;
         const dotColor = stateDotVar(agent.stateKind);
         const ownerTag = agent.parentName ? d.assignedBy(agent.parentName) : (isLeadOrch ? d.activeLead : agent.role);
 
-        return `
-          <button type="button" data-agent-id="${agent.id}" class="desk-card ${isSel ? 'selected' : ''}">
-            ${buildPixelWorkstationSVG(agent, isLeadOrch)}
-            <div class="desk-body">
-              <div class="row-between" style="flex-wrap:nowrap;">
-                <span class="truncate" style="font-weight:600; font-size:12px;">${agent.name}</span>
-                <span class="status-pill">
-                  <span class="dot" style="width:6px; height:6px; background:${dotColor};"></span>${agent.humanStatus}
-                </span>
-              </div>
-              <div class="truncate" style="font-size:12px;">${agent.humanSummary}</div>
-              <div class="row-between mono muted" style="font-size:11px; flex-wrap:nowrap;">
-                <span class="truncate">${agent.modelBadge}</span>
-                <span style="flex-shrink:0;">${ownerTag}</span>
-              </div>
-            </div>
-          </button>
-        `;
+        setAttr(btn, 'data-agent-id', agent.id);
+        btn.classList.toggle('selected', isSel);
+
+        const svgSig = `${agent.shirtColor || ''}|${agent.status || ''}|${agent.provider || ''}|${agent.stateKind || ''}|${agent.propType || ''}|${isLeadOrch ? '1' : '0'}`;
+        if (btn._svgSig !== svgSig) {
+          btn._svgSig = svgSig;
+          btn._refs.svgSlot.innerHTML = buildPixelWorkstationSVG(agent, isLeadOrch);
+        }
+
+        setText(btn._refs.nameEl, agent.name);
+        setStyleProp(btn._refs.dotEl, 'background', dotColor);
+        setText(btn._refs.statusText, agent.humanStatus);
+        setText(btn._refs.summaryEl, agent.humanSummary);
+        setText(btn._refs.modelEl, agent.modelBadge);
+        setText(btn._refs.ownerEl, ownerTag);
+      }
+
+      function createCompactPill() {
+        const btn = createEl('button', 'desk-btn status-pill', 'padding:3px 8px;');
+        btn.type = 'button';
+        const dotEl = createEl('span', 'dot', 'width:6px; height:6px;');
+        const nameEl = createEl('span');
+        const statusEl = createEl('span', 'muted');
+        btn.appendChild(dotEl);
+        btn.appendChild(nameEl);
+        btn.appendChild(statusEl);
+        btn._refs = { dotEl, nameEl, statusEl };
+        return btn;
+      }
+
+      function updateCompactPill(btn, agent) {
+        setAttr(btn, 'data-agent-id', agent.id);
+        setStyleProp(btn._refs.dotEl, 'background', stateDotVar(agent.stateKind));
+        setText(btn._refs.nameEl, agent.name);
+        setText(btn._refs.statusEl, `· ${agent.humanStatus}`);
+      }
+
+      function createStudioFloorBox(floor) {
+        const box = createEl('div', 'floor-box');
+        const head = createEl('div', 'floor-head');
+        const headLeft = createEl('div', 'row-center');
+        const codeEl = createEl('span', 'floor-code mono');
+        const titleEl = createEl('span', '', 'font-weight:600;');
+        headLeft.appendChild(codeEl);
+        headLeft.appendChild(titleEl);
+        const subEl = createEl('span', 'muted');
+        head.appendChild(headLeft);
+        head.appendChild(subEl);
+
+        const desksGrid = createEl('div', 'desks-grid');
+
+        const overflowWrap = createEl('div', 'hidden', 'padding: 0 10px 10px;');
+        const overflowInner = createEl('div', 'divider-top', 'display:flex; flex-direction:column; gap:6px;');
+        const overflowBar = createEl('div', 'row-between', 'font-size:12px;');
+        const moreLabel = createEl('span', 'muted');
+        const toggleBtn = createEl('button', 'btn-toggle-swarm-expand', 'color:var(--primary); font-weight:500; margin-left:auto;');
+        toggleBtn.type = 'button';
+        toggleBtn.dataset.floorKey = floor.key;
+        overflowBar.appendChild(moreLabel);
+        overflowBar.appendChild(toggleBtn);
+        const pillsWrap = createEl('div', '', 'display:flex; flex-wrap:wrap; gap:6px;');
+        overflowInner.appendChild(overflowBar);
+        overflowInner.appendChild(pillsWrap);
+        overflowWrap.appendChild(overflowInner);
+
+        box.appendChild(head);
+        box.appendChild(desksGrid);
+
+        box._refs = { codeEl, titleEl, subEl, desksGrid, overflowWrap, overflowInner, moreLabel, toggleBtn, pillsWrap };
+        return box;
+      }
+
+      function updateStudioFloorBox(box, fl) {
+        const d = t();
+        const r = box._refs;
+        setText(r.codeEl, fl.code);
+        setText(r.titleEl, fl.title);
+        setText(r.subEl, fl.subtitle);
+
+        const hasOverflow = fl.collapsible && fl.agents.length > 4;
+        const expanded = state.showAllSwarmInStudio;
+        const deskAgents = (hasOverflow && !expanded) ? fl.agents.slice(0, 4) : fl.agents;
+        const hiddenAgents = (hasOverflow && !expanded) ? fl.agents.slice(4) : [];
+
+        reconcileKeyedChildren(
+          r.desksGrid,
+          deskAgents,
+          (a) => a.id,
+          createWorkstationButton,
+          updateWorkstationButton
+        );
+
+        if (hasOverflow) {
+          r.overflowWrap.classList.remove('hidden');
+          if (r.overflowWrap.parentNode !== box) {
+            box.appendChild(r.overflowWrap);
+          }
+          setAttr(r.toggleBtn, 'data-floor-key', fl.key);
+          r.overflowInner.classList.toggle('divider-top', !expanded);
+          r.moreLabel.classList.toggle('hidden', expanded);
+          if (!expanded) {
+            setText(r.moreLabel, d.moreCompact(hiddenAgents.length));
+          }
+          setText(r.toggleBtn, expanded ? d.collapseDesks : d.expandDesks);
+          r.pillsWrap.classList.toggle('hidden', expanded);
+          reconcileKeyedChildren(
+            r.pillsWrap,
+            hiddenAgents,
+            (a) => a.id,
+            createCompactPill,
+            updateCompactPill
+          );
+        } else {
+          if (r.overflowWrap.parentNode === box) {
+            box.removeChild(r.overflowWrap);
+          }
+          reconcileKeyedChildren(r.pillsWrap, [], (a) => a.id, createCompactPill, updateCompactPill);
+        }
       }
 
       function renderStudioView() {
-        const d = t();
-        const visible = getFilteredAgents();
-        const orchs = visible.filter((a) => a.category === 'orchestrator' && a.status === 'active');
-        const swarms = visible.filter((a) => a.category === 'swarm' && a.status === 'active');
-        const clis = visible.filter((a) => a.category === 'cli');
-        const idles = visible.filter((a) => a.status === 'idle' && a.category !== 'cli');
+        withFocusPreservation(elStudioView, () => {
+          const d = t();
+          const visible = getFilteredAgents();
+          const orchs = visible.filter((a) => a.category === 'orchestrator' && a.status === 'active');
+          const swarms = visible.filter((a) => a.category === 'swarm' && a.status === 'active');
+          const clis = visible.filter((a) => a.category === 'cli');
+          const idles = visible.filter((a) => a.status === 'idle' && a.category !== 'cli');
 
-        const floors = [];
-        if (orchs.length > 0) floors.push({ code: d.floor4Code, title: d.floor4Title, subtitle: d.floor4Sub, agents: orchs, collapsible: false });
-        if (swarms.length > 0) floors.push({ code: d.floor3Code, title: d.floor3Title, subtitle: d.floor3Sub(swarms.length), agents: swarms, collapsible: true });
-        if (clis.length > 0) floors.push({ code: d.floor2Code, title: d.floor2Title, subtitle: d.floor2Sub, agents: clis, collapsible: false });
-        if (idles.length > 0) floors.push({ code: d.floor1Code, title: d.floor1Title, subtitle: d.floor1Sub, agents: idles, collapsible: true });
+          const floors = [];
+          if (orchs.length > 0) floors.push({ key: 'fl-4', code: d.floor4Code, title: d.floor4Title, subtitle: d.floor4Sub, agents: orchs, collapsible: false });
+          if (swarms.length > 0) floors.push({ key: 'fl-3', code: d.floor3Code, title: d.floor3Title, subtitle: d.floor3Sub(swarms.length), agents: swarms, collapsible: true });
+          if (clis.length > 0) floors.push({ key: 'fl-2', code: d.floor2Code, title: d.floor2Title, subtitle: d.floor2Sub, agents: clis, collapsible: false });
+          if (idles.length > 0) floors.push({ key: 'fl-1', code: d.floor1Code, title: d.floor1Title, subtitle: d.floor1Sub, agents: idles, collapsible: true });
 
-        if (floors.length === 0) {
-          elStudioView.innerHTML = `<div class="muted" style="text-align:center; padding: 24px 0;">${d.noAgentsFilter}</div>`;
-          return;
-        }
+          const items = floors.length > 0
+            ? floors.map((fl) => ({ kind: 'floor', key: fl.key, floor: fl }))
+            : [{ kind: 'empty', key: 'empty', text: d.noAgentsFilter }];
 
-        elStudioView.innerHTML = floors.map((fl) => {
-          const hasOverflow = fl.collapsible && fl.agents.length > 4;
-          const deskAgents = (hasOverflow && !state.showAllSwarmInStudio) ? fl.agents.slice(0, 4) : fl.agents;
-          const hiddenAgents = (hasOverflow && !state.showAllSwarmInStudio) ? fl.agents.slice(4) : [];
-
-          let overflowHtml = '';
-          if (hasOverflow) {
-            if (!state.showAllSwarmInStudio) {
-              const compactPills = hiddenAgents.map((a) => `
-                <button type="button" data-agent-id="${a.id}" class="desk-btn status-pill" style="padding:3px 8px;">
-                  <span class="dot" style="width:6px; height:6px; background:${stateDotVar(a.stateKind)};"></span>
-                  <span>${a.name}</span>
-                  <span class="muted">· ${a.humanStatus}</span>
-                </button>
-              `).join('');
-
-              overflowHtml = `
-                <div style="padding: 0 10px 10px;">
-                  <div class="divider-top" style="display:flex; flex-direction:column; gap:6px;">
-                    <div class="row-between" style="font-size:12px;">
-                      <span class="muted">${d.moreCompact(hiddenAgents.length)}</span>
-                      <button type="button" class="btn-toggle-swarm-expand" style="color:var(--primary); font-weight:500;">${d.expandDesks}</button>
-                    </div>
-                    <div style="display:flex; flex-wrap:wrap; gap:6px;">${compactPills}</div>
-                  </div>
-                </div>
-              `;
-            } else {
-              overflowHtml = `
-                <div style="padding: 0 10px 10px; text-align:right;">
-                  <button type="button" class="btn-toggle-swarm-expand" style="color:var(--primary); font-weight:500;">${d.collapseDesks}</button>
-                </div>
-              `;
+          reconcileKeyedChildren(
+            elStudioView,
+            items,
+            (item) => item.key,
+            (item) => {
+              if (item.kind === 'empty') {
+                return createEl('div', 'muted', 'text-align:center; padding: 24px 0;');
+              }
+              return createStudioFloorBox(item.floor);
+            },
+            (node, item) => {
+              if (item.kind === 'empty') {
+                setText(node, item.text);
+                return;
+              }
+              updateStudioFloorBox(node, item.floor);
             }
-          }
-
-          return `
-            <div class="floor-box">
-              <div class="floor-head">
-                <div class="row-center">
-                  <span class="floor-code mono">${fl.code}</span>
-                  <span style="font-weight:600;">${fl.title}</span>
-                </div>
-                <span class="muted">${fl.subtitle}</span>
-              </div>
-              <div class="desks-grid">
-                ${deskAgents.map(renderWorkstationButton).join('')}
-              </div>
-              ${overflowHtml}
-            </div>
-          `;
-        }).join('');
-
-        bindAgentClicks(elStudioView);
-        elStudioView.querySelectorAll('.btn-toggle-swarm-expand').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            state.showAllSwarmInStudio = !state.showAllSwarmInStudio;
-            renderStudioView();
-          });
+          );
         });
       }
 
-      function renderMapView() {
-        const d = t();
-        const visible = getFilteredAgents();
-        const allOrchs = state.agents.filter((a) => a.category === 'orchestrator');
+      function createMapChildCard() {
+        const btn = createEl('button', 'desk-card', 'flex-direction:column; align-items:stretch; gap:4px;');
+        btn.type = 'button';
 
-        const groupsHtml = allOrchs.map((orch) => {
-          const children = visible.filter((a) => a.parentId === orch.id);
-          const showOrch = matchesFilter(orch, state.filter) || children.length > 0;
-          if (!showOrch) return '';
+        const topRow = createEl('div', 'row-between');
+        const nameEl = createEl('span', 'truncate', 'font-weight:600;');
+        const statusPill = createEl('span', 'status-pill');
+        const dotEl = createEl('span', 'dot', 'width:6px; height:6px;');
+        const statusText = document.createTextNode('');
+        statusPill.appendChild(dotEl);
+        statusPill.appendChild(statusText);
+        topRow.appendChild(nameEl);
+        topRow.appendChild(statusPill);
 
-          const isOrchSel = state.selectedId === orch.id;
-          const isLead = state.leadOrchId === orch.id;
-          const orchDot = stateDotVar(orch.stateKind);
+        const summaryEl = createEl('div', 'truncate');
 
-          const childrenCards = children.map((ch) => {
-            const isSel = state.selectedId === ch.id;
-            const cDot = stateDotVar(ch.stateKind);
-            return `
-              <button type="button" data-agent-id="${ch.id}" class="desk-card ${isSel ? 'selected' : ''}" style="flex-direction:column; align-items:stretch; gap:4px;">
-                <div class="row-between">
-                  <span class="truncate" style="font-weight:600;">${ch.name}</span>
-                  <span class="status-pill"><span class="dot" style="width:6px; height:6px; background:${cDot};"></span>${ch.humanStatus}</span>
-                </div>
-                <div class="truncate">${ch.humanSummary}</div>
-                <div class="row-between mono muted divider-top" style="font-size:11px;">
-                  <span class="truncate">${ch.tool} → ${ch.target}</span>
-                  <span>${fmtTokens(ch.tokens)}</span>
-                </div>
-              </button>
-            `;
-          }).join('');
+        const footRow = createEl('div', 'row-between mono muted divider-top', 'font-size:11px;');
+        const cmdEl = createEl('span', 'truncate');
+        const tokEl = createEl('span');
+        footRow.appendChild(cmdEl);
+        footRow.appendChild(tokEl);
 
-          return `
-            <div class="sub-box" style="gap:10px;">
-              <button type="button" data-agent-id="${orch.id}" class="desk-card ${isOrchSel ? 'selected' : ''}" style="justify-content:space-between;">
-                <div style="min-width:0; display:flex; flex-direction:column; gap:3px;">
-                  <div class="row-center">
-                    <span class="dot" style="background:${orchDot};"></span>
-                    <span class="title">${orch.name}</span>
-                    <span class="badge">${isLead ? d.activeLead : orch.role}</span>
-                  </div>
-                  <div>${orch.humanSummary}</div>
-                  <div class="mono muted" style="font-size:11.5px;">${orch.handoffNote || ''}</div>
-                </div>
-                <div style="text-align:right; flex-shrink:0;">
-                  <div class="status-pill">${orch.humanStatus}</div>
-                  <div class="mono muted" style="margin-top:4px; font-size:11.5px;">${fmtTokens(orch.tokens)}</div>
-                </div>
-              </button>
-              ${children.length > 0 ? `
-                <div class="branch-box">
-                  <div class="muted" style="font-size:12px;">${d.mapChildren(children.length)}</div>
-                  <div class="desks-grid" style="padding:0;">${childrenCards}</div>
-                </div>
-              ` : ''}
-            </div>
-          `;
-        }).join('');
+        btn.appendChild(topRow);
+        btn.appendChild(summaryEl);
+        btn.appendChild(footRow);
 
-        const orchIdSet = new Set(allOrchs.map((o) => o.id));
-        const unassigned = visible.filter((a) => a.category !== 'orchestrator' && (!a.parentId || !orchIdSet.has(a.parentId)));
-        let idleHtml = '';
-        if (unassigned.length > 0) {
-          idleHtml = `
-            <div class="sub-box" style="gap:8px;">
-              <div class="muted" style="font-weight:600;">${d.mapOther(unassigned.length)}</div>
-              <div class="desks-grid" style="padding:0;">
-                ${unassigned.map((u) => `
-                  <button type="button" data-agent-id="${u.id}" class="desk-card ${state.selectedId === u.id ? 'selected' : ''}" style="flex-direction:column; align-items:stretch; gap:4px;">
-                    <div class="row-between">
-                      <span class="truncate" style="font-weight:600;">${u.name}</span>
-                      <span class="muted">${u.humanStatus}</span>
-                    </div>
-                    <div class="muted truncate">${u.humanSummary}</div>
-                  </button>
-                `).join('')}
-              </div>
-            </div>
-          `;
-        }
-
-        elMapView.innerHTML = (groupsHtml + idleHtml) || `<div class="muted" style="text-align:center; padding:24px 0;">${d.noAgentsFilter}</div>`;
-        bindAgentClicks(elMapView);
+        btn._refs = { nameEl, dotEl, statusText, summaryEl, cmdEl, tokEl };
+        return btn;
       }
 
-      function bindAgentClicks(container) {
-        container.querySelectorAll('[data-agent-id]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            state.selectedId = btn.dataset.agentId;
-            renderAll();
+      function updateMapChildCard(btn, ch) {
+        setAttr(btn, 'data-agent-id', ch.id);
+        btn.classList.toggle('selected', state.selectedId === ch.id);
+        setText(btn._refs.nameEl, ch.name);
+        setStyleProp(btn._refs.dotEl, 'background', stateDotVar(ch.stateKind));
+        setText(btn._refs.statusText, ch.humanStatus);
+        setText(btn._refs.summaryEl, ch.humanSummary);
+        setText(btn._refs.cmdEl, `${ch.tool} → ${ch.target}`);
+        setText(btn._refs.tokEl, fmtTokens(ch.tokens));
+      }
+
+      function createMapOrchGroup() {
+        const box = createEl('div', 'sub-box', 'gap:10px;');
+
+        const orchBtn = createEl('button', 'desk-card', 'justify-content:space-between;');
+        orchBtn.type = 'button';
+
+        const leftCol = createEl('div', '', 'min-width:0; display:flex; flex-direction:column; gap:3px;');
+        const headRow = createEl('div', 'row-center');
+        const dotEl = createEl('span', 'dot');
+        const nameEl = createEl('span', 'title');
+        const roleBadge = createEl('span', 'badge');
+        headRow.appendChild(dotEl);
+        headRow.appendChild(nameEl);
+        headRow.appendChild(roleBadge);
+        const summaryEl = createEl('div');
+        const handoffEl = createEl('div', 'mono muted', 'font-size:11.5px;');
+        leftCol.appendChild(headRow);
+        leftCol.appendChild(summaryEl);
+        leftCol.appendChild(handoffEl);
+
+        const rightCol = createEl('div', '', 'text-align:right; flex-shrink:0;');
+        const statusPill = createEl('div', 'status-pill');
+        const tokEl = createEl('div', 'mono muted', 'margin-top:4px; font-size:11.5px;');
+        rightCol.appendChild(statusPill);
+        rightCol.appendChild(tokEl);
+
+        orchBtn.appendChild(leftCol);
+        orchBtn.appendChild(rightCol);
+
+        const branchBox = createEl('div', 'branch-box hidden');
+        const branchLabel = createEl('div', 'muted', 'font-size:12px;');
+        const childrenGrid = createEl('div', 'desks-grid', 'padding:0;');
+        branchBox.appendChild(branchLabel);
+        branchBox.appendChild(childrenGrid);
+
+        box.appendChild(orchBtn);
+        box.appendChild(branchBox);
+
+        box._refs = { orchBtn, dotEl, nameEl, roleBadge, summaryEl, handoffEl, statusPill, tokEl, branchBox, branchLabel, childrenGrid };
+        return box;
+      }
+
+      function updateMapOrchGroup(box, orch, children) {
+        const d = t();
+        const r = box._refs;
+        const isLead = state.leadOrchId === orch.id;
+
+        setAttr(r.orchBtn, 'data-agent-id', orch.id);
+        r.orchBtn.classList.toggle('selected', state.selectedId === orch.id);
+        setStyleProp(r.dotEl, 'background', stateDotVar(orch.stateKind));
+        setText(r.nameEl, orch.name);
+        setText(r.roleBadge, isLead ? d.activeLead : orch.role);
+        setText(r.summaryEl, orch.humanSummary);
+        setText(r.handoffEl, orch.handoffNote || '');
+        setText(r.statusPill, orch.humanStatus);
+        setText(r.tokEl, fmtTokens(orch.tokens));
+
+        const hasChildren = children.length > 0;
+        r.branchBox.classList.toggle('hidden', !hasChildren);
+        if (hasChildren) {
+          setText(r.branchLabel, d.mapChildren(children.length));
+        }
+        reconcileKeyedChildren(
+          r.childrenGrid,
+          children,
+          (ch) => ch.id,
+          createMapChildCard,
+          updateMapChildCard
+        );
+      }
+
+      function createMapUnassignedCard() {
+        const btn = createEl('button', 'desk-card', 'flex-direction:column; align-items:stretch; gap:4px;');
+        btn.type = 'button';
+        const topRow = createEl('div', 'row-between');
+        const nameEl = createEl('span', 'truncate', 'font-weight:600;');
+        const statusEl = createEl('span', 'muted');
+        topRow.appendChild(nameEl);
+        topRow.appendChild(statusEl);
+        const summaryEl = createEl('div', 'muted truncate');
+        btn.appendChild(topRow);
+        btn.appendChild(summaryEl);
+        btn._refs = { nameEl, statusEl, summaryEl };
+        return btn;
+      }
+
+      function updateMapUnassignedCard(btn, u) {
+        setAttr(btn, 'data-agent-id', u.id);
+        btn.classList.toggle('selected', state.selectedId === u.id);
+        setText(btn._refs.nameEl, u.name);
+        setText(btn._refs.statusEl, u.humanStatus);
+        setText(btn._refs.summaryEl, u.humanSummary);
+      }
+
+      function createMapUnassignedGroup() {
+        const box = createEl('div', 'sub-box', 'gap:8px;');
+        const titleEl = createEl('div', 'muted', 'font-weight:600;');
+        const grid = createEl('div', 'desks-grid', 'padding:0;');
+        box.appendChild(titleEl);
+        box.appendChild(grid);
+        box._refs = { titleEl, grid };
+        return box;
+      }
+
+      function updateMapUnassignedGroup(box, unassigned) {
+        const d = t();
+        setText(box._refs.titleEl, d.mapOther(unassigned.length));
+        reconcileKeyedChildren(
+          box._refs.grid,
+          unassigned,
+          (u) => u.id,
+          createMapUnassignedCard,
+          updateMapUnassignedCard
+        );
+      }
+
+      function renderMapView() {
+        withFocusPreservation(elMapView, () => {
+          const d = t();
+          const visible = getFilteredAgents();
+          const allOrchs = state.agents.filter((a) => a.category === 'orchestrator');
+
+          const sections = [];
+          allOrchs.forEach((orch) => {
+            const children = visible.filter((a) => a.parentId === orch.id);
+            const showOrch = matchesFilter(orch, state.filter) || children.length > 0;
+            if (showOrch) {
+              sections.push({ kind: 'orch', key: `orch-${orch.id}`, orch, children });
+            }
           });
+
+          const orchIdSet = new Set(allOrchs.map((o) => o.id));
+          const unassigned = visible.filter((a) => a.category !== 'orchestrator' && (!a.parentId || !orchIdSet.has(a.parentId)));
+          if (unassigned.length > 0) {
+            sections.push({ kind: 'unassigned', key: 'unassigned', unassigned });
+          }
+
+          if (sections.length === 0) {
+            sections.push({ kind: 'empty', key: 'empty', text: d.noAgentsFilter });
+          }
+
+          reconcileKeyedChildren(
+            elMapView,
+            sections,
+            (sec) => sec.key,
+            (sec) => {
+              if (sec.kind === 'empty') return createEl('div', 'muted', 'text-align:center; padding:24px 0;');
+              if (sec.kind === 'unassigned') return createMapUnassignedGroup();
+              return createMapOrchGroup();
+            },
+            (node, sec) => {
+              if (sec.kind === 'empty') {
+                setText(node, sec.text);
+              } else if (sec.kind === 'unassigned') {
+                updateMapUnassignedGroup(node, sec.unassigned);
+              } else {
+                updateMapOrchGroup(node, sec.orch, sec.children);
+              }
+            }
+          );
         });
       }
 
       function getVisibleFeedItems() {
         const visibleIds = new Set(getFilteredAgents().map((a) => a.id));
         return state.feed.filter((f) => visibleIds.has(f.agentId)).slice(0, 8);
+      }
+
+      function createInspectorHistoryRow() {
+        const row = createEl('div', 'row-between sub-box', 'padding: 6px 8px; flex-direction:row;');
+        const leftSpan = createEl('span', 'truncate');
+        const summaryText = document.createTextNode('');
+        const techSpan = createEl('span', 'mono muted');
+        leftSpan.appendChild(summaryText);
+        leftSpan.appendChild(techSpan);
+        const timeSpan = createEl('span', 'mono muted', 'flex-shrink:0;');
+        row.appendChild(leftSpan);
+        row.appendChild(timeSpan);
+        row._refs = { summaryText, techSpan, timeSpan };
+        return row;
       }
 
       function renderInspector() {
@@ -1297,18 +1649,21 @@
         }
         if (!agent) return;
 
-        elInspDot.style.background = stateDotVar(agent.stateKind);
-        elInspName.textContent = `${agent.name} (${agent.modelBadge})`;
-        elInspStatusBadge.textContent = agent.humanStatus;
-        elInspProvider.textContent = agent.providerLabel;
-        elInspTokens.textContent = fmtTokens(agent.tokens);
-        elInspElapsed.textContent = fmtElapsed(agent.elapsedSec);
-        elInspOwnership.textContent = agent.parentName
-          ? d.linkedTo(agent.parentName, agent.role)
-          : `${d.rolePrefix}: ${agent.role}`;
-        elInspHumanSummary.textContent = agent.humanSummary;
-        elInspTechTask.textContent = `${d.cmdPrefix}: ${agent.tool} → ${agent.target}`;
-        elInspThinking.textContent = agent.thinking;
+        setStyleProp(elInspDot, 'background', stateDotVar(agent.stateKind));
+        setText(elInspName, `${agent.name} (${agent.modelBadge})`);
+        setText(elInspStatusBadge, agent.humanStatus);
+        setText(elInspProvider, agent.providerLabel);
+        setText(elInspTokens, fmtTokens(agent.tokens));
+        setText(elInspElapsed, fmtElapsed(agent.elapsedSec));
+        setText(
+          elInspOwnership,
+          agent.parentName
+            ? d.linkedTo(agent.parentName, agent.role)
+            : `${d.rolePrefix}: ${agent.role}`
+        );
+        setText(elInspHumanSummary, agent.humanSummary);
+        setText(elInspTechTask, `${d.cmdPrefix}: ${agent.tool} → ${agent.target}`);
+        setText(elInspThinking, agent.thinking);
 
         const canJump = Boolean(agent.conversationId && window.sidecar?.ui?.toggleConversation);
         elBtnJumpConv.classList.toggle('hidden', !canJump);
@@ -1318,44 +1673,93 @@
           }
         };
 
-        elInspHistory.innerHTML = (agent.history || []).slice().reverse().slice(0, 3).map((h) => `
-          <div class="row-between sub-box" style="padding: 6px 8px; flex-direction:row;">
-            <span class="truncate">${h.summary} <span class="mono muted">(${h.tech || ''})</span></span>
-            <span class="mono muted" style="flex-shrink:0;">${h.time}</span>
-          </div>
-        `).join('');
+        const historyItems = (agent.history || []).slice().reverse().slice(0, 3);
+        const seenHist = new Map();
+        const keyedHist = historyItems.map((h) => {
+          const base = `${h.time || ''}|${h.summary || ''}|${h.tech || ''}`;
+          const count = seenHist.get(base) || 0;
+          seenHist.set(base, count + 1);
+          return { key: `${base}|${count}`, h };
+        });
+
+        reconcileKeyedChildren(
+          elInspHistory,
+          keyedHist,
+          (entry) => entry.key,
+          createInspectorHistoryRow,
+          (row, entry) => {
+            setText(row._refs.summaryText, `${entry.h.summary} `);
+            setText(row._refs.techSpan, `(${entry.h.tech || ''})`);
+            setText(row._refs.timeSpan, entry.h.time);
+          }
+        );
+      }
+
+      function createFeedButton() {
+        const btn = createEl('button', 'feed-item');
+        btn.type = 'button';
+
+        const topRow = createEl('div', 'row-between');
+        const nameWrap = createEl('span', 'row-center', 'font-weight:600;');
+        const dotEl = createEl('span', 'dot');
+        const nameText = document.createTextNode('');
+        nameWrap.appendChild(dotEl);
+        nameWrap.appendChild(nameText);
+        const timeEl = createEl('span', 'mono muted');
+        topRow.appendChild(nameWrap);
+        topRow.appendChild(timeEl);
+
+        const summaryEl = createEl('div', 'truncate');
+        const techEl = createEl('div', 'mono muted truncate', 'font-size:11.5px;');
+
+        btn.appendChild(topRow);
+        btn.appendChild(summaryEl);
+        btn.appendChild(techEl);
+
+        btn._refs = { dotEl, nameText, timeEl, summaryEl, techEl };
+        return btn;
+      }
+
+      function updateFeedButton(btn, item) {
+        setAttr(btn, 'data-agent-id', item.agentId);
+        btn.classList.toggle('selected', item.agentId === state.selectedId);
+        setStyleProp(btn._refs.dotEl, 'background', stateDotVar(item.stateKind));
+        setText(btn._refs.nameText, item.agentName);
+        setText(btn._refs.timeEl, item.time);
+        setText(btn._refs.summaryEl, item.summary);
+        setText(btn._refs.techEl, item.tech || '');
       }
 
       function renderFeed() {
-        const d = t();
-        const items = getVisibleFeedItems();
-        if (items.length === 0) {
-          elLiveFeed.innerHTML = `<div class="muted" style="padding:8px 0;">${d.noEventsFilter}</div>`;
-          return;
-        }
-        elLiveFeed.innerHTML = items.map((item) => {
-          const isSel = item.agentId === state.selectedId;
-          const dotColor = stateDotVar(item.stateKind);
-          return `
-            <button type="button" data-agent-id="${item.agentId}" class="feed-item ${isSel ? 'selected' : ''}">
-              <div class="row-between">
-                <span class="row-center" style="font-weight:600;">
-                  <span class="dot" style="background:${dotColor};"></span>${item.agentName}
-                </span>
-                <span class="mono muted">${item.time}</span>
-              </div>
-              <div class="truncate">${item.summary}</div>
-              <div class="mono muted truncate" style="font-size:11.5px;">${item.tech || ''}</div>
-            </button>
-          `;
-        }).join('');
+        withFocusPreservation(elLiveFeed, () => {
+          const d = t();
+          const items = getVisibleFeedItems();
+          if (items.length === 0) {
+            reconcileKeyedChildren(
+              elLiveFeed,
+              [{ kind: 'empty', key: 'empty', text: d.noEventsFilter }],
+              (entry) => entry.key,
+              () => createEl('div', 'muted', 'padding:8px 0;'),
+              (node, entry) => setText(node, entry.text)
+            );
+            return;
+          }
 
-        elLiveFeed.querySelectorAll('[data-agent-id]').forEach((el) => {
-          el.addEventListener('click', () => {
-            state.bottomTab = 'selected';
-            state.selectedId = el.dataset.agentId;
-            renderAll();
+          const seen = new Map();
+          const keyedItems = items.map((item) => {
+            const base = `${item.agentId}|${item.time}`;
+            const idx = seen.get(base) || 0;
+            seen.set(base, idx + 1);
+            return { key: `${base}|${idx}`, item };
           });
+
+          reconcileKeyedChildren(
+            elLiveFeed,
+            keyedItems,
+            (entry) => entry.key,
+            createFeedButton,
+            (node, entry) => updateFeedButton(node, entry.item)
+          );
         });
       }
 
@@ -1374,52 +1778,210 @@
         return state.agents.find((a) => a.contextWindow && a.contextWindow.used > 0) || null;
       }
 
-      function buildTimelineChartSVG(timeline, limit, accentColor) {
-        if (!Array.isArray(timeline) || timeline.length < 2) {
-          return `<div class="muted" style="text-align:center; padding:18px 0; font-size:12px;">—</div>`;
-        }
+      function createTimelineChart() {
         const W = 400;
         const H = 88;
         const padX = 6;
         const padY = 8;
+
+        const wrap = createEl('div');
+        const emptyEl = createEl('div', 'muted hidden', 'text-align:center; padding:18px 0; font-size:12px;');
+        emptyEl.textContent = '—';
+
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+        svg.setAttribute('preserveAspectRatio', 'none');
+        svg.style.cssText = 'width:100%; height:92px; display:block;';
+
+        const defs = document.createElementNS(SVG_NS, 'defs');
+        const grad = document.createElementNS(SVG_NS, 'linearGradient');
+        grad.setAttribute('id', 'ctxGrad');
+        grad.setAttribute('x1', '0');
+        grad.setAttribute('y1', '0');
+        grad.setAttribute('x2', '0');
+        grad.setAttribute('y2', '1');
+        const stop1 = document.createElementNS(SVG_NS, 'stop');
+        stop1.setAttribute('offset', '0%');
+        stop1.setAttribute('stop-opacity', '0.32');
+        const stop2 = document.createElementNS(SVG_NS, 'stop');
+        stop2.setAttribute('offset', '100%');
+        stop2.setAttribute('stop-opacity', '0.02');
+        grad.appendChild(stop1);
+        grad.appendChild(stop2);
+        defs.appendChild(grad);
+        svg.appendChild(defs);
+
+        const gridTop = document.createElementNS(SVG_NS, 'line');
+        gridTop.setAttribute('x1', String(padX));
+        gridTop.setAttribute('y1', String(padY));
+        gridTop.setAttribute('x2', String(W - padX));
+        gridTop.setAttribute('y2', String(padY));
+        gridTop.setAttribute('stroke', 'var(--card-border)');
+        gridTop.setAttribute('stroke-dasharray', '3 3');
+        gridTop.setAttribute('stroke-width', '1');
+        svg.appendChild(gridTop);
+
+        const gridMid = document.createElementNS(SVG_NS, 'line');
+        gridMid.setAttribute('x1', String(padX));
+        gridMid.setAttribute('y1', String(H / 2));
+        gridMid.setAttribute('x2', String(W - padX));
+        gridMid.setAttribute('y2', String(H / 2));
+        gridMid.setAttribute('stroke', 'var(--card-border)');
+        gridMid.setAttribute('stroke-dasharray', '3 3');
+        gridMid.setAttribute('stroke-width', '1');
+        svg.appendChild(gridMid);
+
+        const areaPathEl = document.createElementNS(SVG_NS, 'path');
+        areaPathEl.setAttribute('fill', 'url(#ctxGrad)');
+        svg.appendChild(areaPathEl);
+
+        const linePathEl = document.createElementNS(SVG_NS, 'path');
+        linePathEl.setAttribute('fill', 'none');
+        linePathEl.setAttribute('stroke-width', '2');
+        linePathEl.setAttribute('stroke-linejoin', 'round');
+        linePathEl.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(linePathEl);
+
+        const dotEl = document.createElementNS(SVG_NS, 'circle');
+        dotEl.setAttribute('r', '3.5');
+        svg.appendChild(dotEl);
+
+        wrap.appendChild(emptyEl);
+        wrap.appendChild(svg);
+        wrap._refs = { emptyEl, svg, stop1, stop2, areaPathEl, linePathEl, dotEl, W, H, padX, padY };
+        return wrap;
+      }
+
+      function updateTimelineChart(wrap, timeline, limit, accentColor) {
+        const r = wrap._refs;
+        const hasPoints = Array.isArray(timeline) && timeline.length >= 2;
+        r.emptyEl.classList.toggle('hidden', hasPoints);
+        r.svg.classList.toggle('hidden', !hasPoints);
+        if (!hasPoints) return;
+
+        const { W, H, padX, padY } = r;
         const maxVal = Math.max(...timeline.map((p) => p.used), Math.round(limit * 0.1), 1000);
         const pts = timeline.map((p, idx) => {
           const x = padX + (idx / (timeline.length - 1)) * (W - padX * 2);
           const y = H - padY - (p.used / maxVal) * (H - padY * 2);
-          return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), used: p.used, time: p.time };
+          return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) };
         });
         const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ');
         const areaPath = `${linePath} L${pts[pts.length - 1].x},${H - padY} L${pts[0].x},${H - padY} Z`;
         const last = pts[pts.length - 1];
-        return `
-          <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:92px; display:block;" preserveAspectRatio="none">
-            <defs>
-              <linearGradient id="ctxGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="${accentColor}" stop-opacity="0.32"/>
-                <stop offset="100%" stop-color="${accentColor}" stop-opacity="0.02"/>
-              </linearGradient>
-            </defs>
-            <line x1="${padX}" y1="${padY}" x2="${W - padX}" y2="${padY}" stroke="var(--card-border)" stroke-dasharray="3 3" stroke-width="1"/>
-            <line x1="${padX}" y1="${H / 2}" x2="${W - padX}" y2="${H / 2}" stroke="var(--card-border)" stroke-dasharray="3 3" stroke-width="1"/>
-            <path d="${areaPath}" fill="url(#ctxGrad)"/>
-            <path d="${linePath}" fill="none" stroke="${accentColor}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-            <circle cx="${last.x}" cy="${last.y}" r="3.5" fill="${accentColor}"/>
-          </svg>
-        `;
+
+        setAttr(r.stop1, 'stop-color', accentColor);
+        setAttr(r.stop2, 'stop-color', accentColor);
+        setAttr(r.areaPathEl, 'd', areaPath);
+        setAttr(r.linePathEl, 'd', linePath);
+        setAttr(r.linePathEl, 'stroke', accentColor);
+        setAttr(r.dotEl, 'cx', last.x);
+        setAttr(r.dotEl, 'cy', last.y);
+        setAttr(r.dotEl, 'fill', accentColor);
       }
 
-      function renderQuotaGuardCard(d, escAttr) {
+      function createMetricCard() {
+        const card = createEl('div', 'ctx-metric-card');
+        card.tabIndex = 0;
+        const label = createTipLabel('span', 'muted has-tip', 'font-size:11px;', false);
+        const value = createEl('span', 'mono', 'font-size:14px; font-weight:600;');
+        card.appendChild(label);
+        card.appendChild(value);
+        card._refs = { label, value };
+        return card;
+      }
+
+      function createQuotaGuardSection() {
+        const wrap = createEl('div');
+        const hintEl = createEl('div', 'qg-hint-line hidden');
+
+        const card = createEl('div', 'sub-box hidden', 'gap: 8px;');
+        const headRow = createEl('div', 'row-between');
+        const headLeft = createEl('div', 'row-center');
+        const titleEl = createTipLabel('span', 'title has-tip', '', true);
+        const versionBadge = createEl('span', 'badge mono hidden');
+        headLeft.appendChild(titleEl);
+        headLeft.appendChild(versionBadge);
+        const modeBadge = createEl('span', 'qg-mode-badge mono');
+        headRow.appendChild(headLeft);
+        headRow.appendChild(modeBadge);
+
+        const metricsGrid = createEl('div', 'ctx-metrics hidden');
+        const dupCard = createMetricCard();
+        const dupMainText = document.createTextNode('');
+        const dupEstSpan = createEl('span', 'muted hidden', 'font-size:10.5px; font-weight:500;');
+        dupCard._refs.value.appendChild(dupMainText);
+        dupCard._refs.value.appendChild(dupEstSpan);
+        const ctxWarnCard = createMetricCard();
+        const swapCard = createMetricCard();
+        const loopCard = createMetricCard();
+        metricsGrid.appendChild(dupCard);
+        metricsGrid.appendChild(ctxWarnCard);
+        metricsGrid.appendChild(swapCard);
+        metricsGrid.appendChild(loopCard);
+
+        const metaStrip = createEl('div', 'qg-meta-strip hidden');
+
+        const budgetLine = createEl('div', 'qg-budget-line mono has-tip hidden');
+        budgetLine.tabIndex = 0;
+        const budgetPrefix = document.createTextNode('');
+        const budgetStrong = createEl('strong');
+        const budgetTipIcon = createEl('span', 'tip-icon');
+        budgetTipIcon.textContent = '?';
+        budgetLine.appendChild(budgetPrefix);
+        budgetLine.appendChild(budgetStrong);
+        budgetLine.appendChild(budgetTipIcon);
+
+        const noEventsEl = createEl('div', 'muted hidden', 'font-size: 11.5px;');
+
+        const footerRow = createEl('div', 'row-between muted mono hidden', 'font-size: 11px;');
+        const hooksSpan = createEl('span');
+        const updatedSpan = createEl('span');
+        footerRow.appendChild(hooksSpan);
+        footerRow.appendChild(updatedSpan);
+
+        card.appendChild(headRow);
+        card.appendChild(metricsGrid);
+        card.appendChild(metaStrip);
+        card.appendChild(budgetLine);
+        card.appendChild(noEventsEl);
+        card.appendChild(footerRow);
+
+        wrap.appendChild(hintEl);
+        wrap.appendChild(card);
+
+        wrap._refs = {
+          hintEl, card, titleEl, versionBadge, modeBadge,
+          metricsGrid, dupCard, dupMainText, dupEstSpan, ctxWarnCard, swapCard, loopCard,
+          metaStrip, budgetLine, budgetPrefix, budgetStrong, noEventsEl, footerRow, hooksSpan, updatedSpan
+        };
+        return wrap;
+      }
+
+      function renderQuotaGuardCard(wrap, d) {
+        const r = wrap._refs;
         const qg = state.quotaGuard;
         if (!qg || (!qg.installed && !qg.hasStats)) {
-          return `<div class="qg-hint-line">${d.qgOptionalHint}</div>`;
+          r.hintEl.classList.remove('hidden');
+          r.card.classList.add('hidden');
+          setText(r.hintEl, d.qgOptionalHint);
+          return;
         }
+
+        r.hintEl.classList.add('hidden');
+        r.card.classList.remove('hidden');
 
         const isObserve = Boolean(qg.observeOnly);
         const isEnabled = qg.enabled !== false;
         const modeClass = !isEnabled ? 'disabled' : (isObserve ? 'observe' : 'active');
         const modeWord = !isEnabled ? d.qgModeDisabled : (isObserve ? d.qgModeObserve : d.qgModeActive);
         const profilePart = qg.mode && qg.mode !== 'observe' ? ` · ${qg.mode}` : '';
-        const versionBadge = qg.version ? `<span class="badge mono">v${escAttr(qg.version)}</span>` : '';
+
+        updateTipLabel(r.titleEl, d.qgTitle, d.qgTipCard);
+        r.versionBadge.classList.toggle('hidden', !qg.version);
+        if (qg.version) setText(r.versionBadge, `v${qg.version}`);
+        setClassName(r.modeBadge, `qg-mode-badge ${modeClass} mono`);
+        setText(r.modeBadge, `${modeWord}${profilePart}`);
 
         const th = qg.thresholds || {};
         const dailyBudget = th.dailyUncachedBudgetTokens || 0;
@@ -1427,26 +1989,29 @@
         const budgetParts = [];
         if (dailyBudget > 0) budgetParts.push(`${fmtCompactNum(dailyBudget)}${d.qgPerDay}`);
         if (weeklyBudget > 0) budgetParts.push(`${fmtCompactNum(weeklyBudget)}${d.qgPerWeek}`);
-        const budgetLineHtml = budgetParts.length > 0
-          ? `<div class="qg-budget-line mono has-tip" tabindex="0" data-tip="${escAttr(d.qgTipBudget)}">${d.qgLocalBudgetPrefix} <strong>${budgetParts.join(' · ')}</strong><span class="tip-icon">?</span></div>`
-          : '';
+        const hasBudget = budgetParts.length > 0;
+        r.budgetLine.classList.toggle('hidden', !hasBudget);
+        if (hasBudget) {
+          setAttr(r.budgetLine, 'data-tip', d.qgTipBudget);
+          setText(r.budgetPrefix, `${d.qgLocalBudgetPrefix} `);
+          setText(r.budgetStrong, budgetParts.join(' · '));
+        }
 
         const s = qg.stats;
         if (!s) {
-          return `
-            <div class="sub-box" style="gap: 6px;">
-              <div class="row-between">
-                <div class="row-center">
-                  <span class="title has-tip" tabindex="0" data-tip="${escAttr(d.qgTipCard)}">${d.qgTitle}<span class="tip-icon">?</span></span>
-                  ${versionBadge}
-                </div>
-                <span class="qg-mode-badge ${modeClass} mono">${modeWord}${escAttr(profilePart)}</span>
-              </div>
-              ${budgetLineHtml}
-              <div class="muted" style="font-size: 11.5px;">${d.qgNoEventsYet}</div>
-            </div>
-          `;
+          setStyleProp(r.card, 'gap', '6px');
+          r.metricsGrid.classList.add('hidden');
+          r.metaStrip.classList.add('hidden');
+          r.footerRow.classList.add('hidden');
+          r.noEventsEl.classList.remove('hidden');
+          setText(r.noEventsEl, d.qgNoEventsYet);
+          return;
         }
+
+        setStyleProp(r.card, 'gap', '8px');
+        r.noEventsEl.classList.add('hidden');
+        r.metricsGrid.classList.remove('hidden');
+        r.footerRow.classList.remove('hidden');
 
         const showObsReads = isObserve && s.duplicateReadsObserved > 0;
         const dupLabel = showObsReads ? d.qgDupReadsObs : d.qgDupReads;
@@ -1459,6 +2024,28 @@
         const loopTerms = (s.loopTerminations || 0) + (s.loopTerminationsObserved || 0);
         const loopTotal = (s.loopWarnings || 0) + loopTerms;
 
+        setAttr(r.dupCard, 'data-tip', d.qgTipDup(showObsReads, dupEstLabel));
+        updateTipLabel(r.dupCard._refs.label, dupLabel);
+        setStyleProp(r.dupCard._refs.value, 'color', dupCount > 0 ? 'var(--success)' : 'var(--foreground)');
+        setText(r.dupMainText, String(dupCount));
+        r.dupEstSpan.classList.toggle('hidden', !dupEstLabel);
+        if (dupEstLabel) setText(r.dupEstSpan, ` ~${dupEstLabel}`);
+
+        setAttr(r.ctxWarnCard, 'data-tip', d.qgTipCtxWarn(s.contextWarnings || 0, s.sessionBudgetWarnings || 0, idleColdWarnings));
+        updateTipLabel(r.ctxWarnCard._refs.label, d.qgCtxWarn);
+        setStyleProp(r.ctxWarnCard._refs.value, 'color', ctxBudgetTotal > 0 ? 'var(--warning)' : 'var(--foreground)');
+        setText(r.ctxWarnCard._refs.value, String(ctxBudgetTotal));
+
+        setAttr(r.swapCard, 'data-tip', d.qgTipSwap);
+        updateTipLabel(r.swapCard._refs.label, d.qgSwapAlerts);
+        setStyleProp(r.swapCard._refs.value, 'color', swapAlerts > 0 ? 'var(--warning)' : 'var(--foreground)');
+        setText(r.swapCard._refs.value, String(swapAlerts));
+
+        setAttr(r.loopCard, 'data-tip', d.qgTipLoop(s.loopWarnings || 0, loopTerms));
+        updateTipLabel(r.loopCard._refs.label, d.qgLoopBrakes);
+        setStyleProp(r.loopCard._refs.value, 'color', loopTotal > 0 ? 'var(--error)' : 'var(--foreground)');
+        setText(r.loopCard._refs.value, String(loopTotal));
+
         const searchObs = s.duplicateSearchesObserved || 0;
         const searchBlk = s.duplicateSearchesBlocked || 0;
         const sg = qg.searchGuard || { enabled: false, observeOnly: true };
@@ -1468,165 +2055,278 @@
         if (sg.enabled || searchObs > 0 || searchBlk > 0) {
           const searchLabel = showSearchBlk ? d.qgSearchBlk(searchBlk) : d.qgSearchObs(searchObs);
           const searchCol = (showSearchBlk ? searchBlk : searchObs) > 0 ? 'var(--foreground)' : 'var(--muted-foreground)';
-          metaChips.push(`<span class="has-tip mono" tabindex="0" style="color:${searchCol};" data-tip="${escAttr(d.qgTipSearch(searchIsObs, searchObs, searchBlk))}">${searchLabel}<span class="tip-icon">?</span></span>`);
+          metaChips.push({
+            key: 'search',
+            color: searchCol,
+            tip: d.qgTipSearch(searchIsObs, searchObs, searchBlk),
+            label: searchLabel
+          });
         }
         if (idleColdWarnings > 0) {
-          metaChips.push(`<span class="has-tip mono" tabindex="0" style="color:var(--warning);" data-tip="${escAttr(d.qgTipIdleCold(th.idleColdCacheWarnMinutes || 0))}">${d.qgIdleCold(idleColdWarnings)}<span class="tip-icon">?</span></span>`);
+          metaChips.push({
+            key: 'idle-cold',
+            color: 'var(--warning)',
+            tip: d.qgTipIdleCold(th.idleColdCacheWarnMinutes || 0),
+            label: d.qgIdleCold(idleColdWarnings)
+          });
         }
-        const metaStripHtml = metaChips.length > 0 ? `<div class="qg-meta-strip">${metaChips.join('')}</div>` : '';
+        r.metaStrip.classList.toggle('hidden', metaChips.length === 0);
+        reconcileKeyedChildren(
+          r.metaStrip,
+          metaChips,
+          (chip) => chip.key,
+          () => createTipLabel('span', 'has-tip mono', '', true),
+          (node, chip) => {
+            setStyleProp(node, 'color', chip.color);
+            updateTipLabel(node, chip.label, chip.tip);
+          }
+        );
 
         let updatedTime = '';
         if (qg.updatedAt) {
           const dt = new Date(qg.updatedAt);
           if (!isNaN(dt.getTime())) updatedTime = dt.toTimeString().slice(0, 8);
         }
+        setText(r.hooksSpan, d.qgHooks(s.hookInvocations || 0));
+        setText(r.updatedSpan, updatedTime || '—');
+      }
 
-        return `
-          <div class="sub-box" style="gap: 8px;">
-            <div class="row-between">
-              <div class="row-center">
-                <span class="title has-tip" tabindex="0" data-tip="${escAttr(d.qgTipCard)}">${d.qgTitle}<span class="tip-icon">?</span></span>
-                ${versionBadge}
-              </div>
-              <span class="qg-mode-badge ${modeClass} mono">${modeWord}${escAttr(profilePart)}</span>
-            </div>
+      function createSpikeRow() {
+        const row = createEl('div', 'ctx-spike-row');
+        const head = createEl('div', 'row-between', 'flex-wrap:nowrap;');
+        const labelEl = createEl('span', 'mono truncate', 'font-size:11.5px; color:var(--foreground);');
+        const deltaEl = createEl('span', 'mono', 'font-size:11.5px; font-weight:600; flex-shrink:0;');
+        head.appendChild(labelEl);
+        head.appendChild(deltaEl);
 
-            <div class="ctx-metrics">
-              <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.qgTipDup(showObsReads, dupEstLabel))}">
-                <span class="muted has-tip" style="font-size:11px;">${dupLabel}<span class="tip-icon">?</span></span>
-                <span class="mono" style="font-size:14px; font-weight:600; color:${dupCount > 0 ? 'var(--success)' : 'var(--foreground)'};">${dupCount}${dupEstLabel ? ` <span class="muted" style="font-size:10.5px; font-weight:500;">~${dupEstLabel}</span>` : ''}</span>
-              </div>
-              <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.qgTipCtxWarn(s.contextWarnings || 0, s.sessionBudgetWarnings || 0, idleColdWarnings))}">
-                <span class="muted has-tip" style="font-size:11px;">${d.qgCtxWarn}<span class="tip-icon">?</span></span>
-                <span class="mono" style="font-size:14px; font-weight:600; color:${ctxBudgetTotal > 0 ? 'var(--warning)' : 'var(--foreground)'};">${ctxBudgetTotal}</span>
-              </div>
-              <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.qgTipSwap)}">
-                <span class="muted has-tip" style="font-size:11px;">${d.qgSwapAlerts}<span class="tip-icon">?</span></span>
-                <span class="mono" style="font-size:14px; font-weight:600; color:${swapAlerts > 0 ? 'var(--warning)' : 'var(--foreground)'};">${swapAlerts}</span>
-              </div>
-              <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.qgTipLoop(s.loopWarnings || 0, loopTerms))}">
-                <span class="muted has-tip" style="font-size:11px;">${d.qgLoopBrakes}<span class="tip-icon">?</span></span>
-                <span class="mono" style="font-size:14px; font-weight:600; color:${loopTotal > 0 ? 'var(--error)' : 'var(--foreground)'};">${loopTotal}</span>
-              </div>
-            </div>
+        const track = createEl('div', 'ctx-bar-track', 'height:4px;');
+        const fill = createEl('div', 'ctx-bar-fill');
+        track.appendChild(fill);
 
-            ${metaStripHtml}
-            ${budgetLineHtml}
+        row.appendChild(head);
+        row.appendChild(track);
+        row._refs = { labelEl, deltaEl, fill };
+        return row;
+      }
 
-            <div class="row-between muted mono" style="font-size: 11px;">
-              <span>${d.qgHooks(s.hookInvocations || 0)}</span>
-              <span>${updatedTime || '—'}</span>
-            </div>
-          </div>
-        `;
+      let ctxViewNodes = null;
+
+      function ensureContextViewStructure() {
+        if (ctxViewNodes) return ctxViewNodes;
+
+        const emptyEl = createEl('div', 'muted hidden', 'text-align:center; padding:24px 0;');
+
+        // Main context window card
+        const mainCard = createEl('div', 'sub-box hidden', 'gap: 8px;');
+        const headRow = createEl('div', 'row-between');
+        const headLeft = createEl('div', 'row-center');
+        const titleEl = createTipLabel('span', 'title has-tip', '', true);
+        const agentBadge = createEl('span', 'badge');
+        headLeft.appendChild(titleEl);
+        headLeft.appendChild(agentBadge);
+        const modelBadge = createEl('span', 'badge mono');
+        headRow.appendChild(headLeft);
+        headRow.appendChild(modelBadge);
+
+        const pctRow = createEl('div', 'row-between', 'align-items:baseline;');
+        const pctEl = createEl('span', 'mono', 'font-size: 24px; font-weight: 700;');
+        const usedEl = createEl('span', 'mono muted', 'font-size: 12.5px;');
+        pctRow.appendChild(pctEl);
+        pctRow.appendChild(usedEl);
+
+        const barTrack = createEl('div', 'ctx-bar-track');
+        const barFill = createEl('div', 'ctx-bar-fill');
+        barTrack.appendChild(barFill);
+
+        const swapStrip = createEl('div', 'ctx-swap-strip hidden');
+        const swapLeft = createEl('div', 'row-center', 'gap: 5px;');
+        const swapTipEl = createTipLabel('span', 'muted has-tip', '', true);
+        const swapKindBadge = createEl('span', 'badge mono', 'font-size:10.5px; padding:1px 6px;');
+        swapLeft.appendChild(swapTipEl);
+        swapLeft.appendChild(swapKindBadge);
+        const swapHitEl = createEl('span', 'mono', 'font-weight:600;');
+        swapStrip.appendChild(swapLeft);
+        swapStrip.appendChild(swapHitEl);
+
+        mainCard.appendChild(headRow);
+        mainCard.appendChild(pctRow);
+        mainCard.appendChild(barTrack);
+        mainCard.appendChild(swapStrip);
+
+        // Warning banner
+        const warnBanner = createEl('div', 'sub-box hidden', 'font-weight: 500; font-size: 12px;');
+
+        // 4 metric cards
+        const metricsGrid = createEl('div', 'ctx-metrics hidden');
+        const mCacheHit = createMetricCard();
+        setStyleProp(mCacheHit._refs.value, 'color', 'var(--success)');
+        const mCacheRead = createMetricCard();
+        const mFreshIn = createMetricCard();
+        const mLastOut = createMetricCard();
+        metricsGrid.appendChild(mCacheHit);
+        metricsGrid.appendChild(mCacheRead);
+        metricsGrid.appendChild(mFreshIn);
+        metricsGrid.appendChild(mLastOut);
+
+        // Timeline card
+        const timelineCard = createEl('div', 'sub-box hidden', 'gap: 6px;');
+        const timelineHead = createEl('div', 'row-between', 'font-size:12px;');
+        const timelineTip = createTipLabel('span', 'muted has-tip', 'font-weight:500;', true);
+        const turnsEl = createEl('span', 'mono muted');
+        timelineHead.appendChild(timelineTip);
+        timelineHead.appendChild(turnsEl);
+        const timelineChart = createTimelineChart();
+        timelineCard.appendChild(timelineHead);
+        timelineCard.appendChild(timelineChart);
+
+        // Top Spikes section
+        const spikesSection = createEl('div', 'hidden', 'display:flex; flex-direction:column; gap:6px;');
+        const spikesHead = createEl('div', 'muted', 'font-size:12px; font-weight:500;');
+        const spikesTip = createTipLabel('span', 'has-tip', '', true);
+        spikesHead.appendChild(spikesTip);
+        const spikesList = createEl('div', '', 'display:flex; flex-direction:column; gap:6px;');
+        spikesSection.appendChild(spikesHead);
+        spikesSection.appendChild(spikesList);
+
+        // QuotaGuard section
+        const qgSection = createQuotaGuardSection();
+
+        elContextView.appendChild(emptyEl);
+        elContextView.appendChild(mainCard);
+        elContextView.appendChild(warnBanner);
+        elContextView.appendChild(metricsGrid);
+        elContextView.appendChild(timelineCard);
+        elContextView.appendChild(spikesSection);
+        elContextView.appendChild(qgSection);
+
+        ctxViewNodes = {
+          emptyEl, mainCard, titleEl, agentBadge, modelBadge, pctEl, usedEl, barFill,
+          swapStrip, swapTipEl, swapKindBadge, swapHitEl,
+          warnBanner, metricsGrid, mCacheHit, mCacheRead, mFreshIn, mLastOut,
+          timelineCard, timelineTip, turnsEl, timelineChart,
+          spikesSection, spikesTip, spikesList, qgSection
+        };
+        return ctxViewNodes;
       }
 
       function renderContextView() {
-        const d = t();
-        const escAttr = (s) => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-        const qgHtml = renderQuotaGuardCard(d, escAttr);
-        const agent = getContextTargetAgent();
-        if (!agent || !agent.contextWindow) {
-          elContextView.innerHTML = `<div class="muted" style="text-align:center; padding:24px 0;">${d.ctxNoData}</div>${qgHtml}`;
-          return;
-        }
-        const cw = agent.contextWindow;
-        const barCol = cw.percent >= 85 ? 'var(--error)' : (cw.percent >= 70 ? 'var(--warning)' : 'var(--primary)');
-        const warnBanner = cw.percent >= 85
-          ? `<div class="sub-box" style="border-color: var(--error); color: var(--error); font-weight: 500; font-size: 12px;">⚠ ${d.ctxCompactCrit}</div>`
-          : (cw.percent >= 70
-              ? `<div class="sub-box" style="border-color: var(--warning); color: var(--warning); font-weight: 500; font-size: 12px;">⚠ ${d.ctxCompactWarn}</div>`
-              : '');
+        withFocusPreservation(elContextView, () => {
+          const d = t();
+          const n = ensureContextViewStructure();
+          renderQuotaGuardCard(n.qgSection, d);
 
-        const swapKind = cw.lastSwap?.kind === 'thinking-tier-shift' ? 'thinking-tier-shift' : 'model-swap';
-        const swapKindTag = swapKind === 'thinking-tier-shift' ? d.ctxSwapKindTier : d.ctxSwapKindCross;
-        const swapStrip = cw.swapCount > 0 && cw.lastSwap
-          ? `
-            <div class="ctx-swap-strip">
-              <div class="row-center" style="gap: 5px;">
-                <span class="muted has-tip" tabindex="0" data-tip="${escAttr(d.ctxTipSwaps(cw.lastSwap.from, cw.lastSwap.to, cw.lastSwap.time, swapKind))}">${d.ctxSwapsLabel(cw.swapCount)}<span class="tip-icon">?</span></span>
-                <span class="badge mono" style="font-size:10.5px; padding:1px 6px;">${swapKindTag}</span>
-              </div>
-              <span class="mono" style="font-weight:600; color:${cw.lastSwap.cacheHitRate < 35 ? 'var(--warning)' : 'var(--muted-foreground)'};">${d.ctxLastSwapHit(cw.lastSwap.cacheHitRate)}</span>
-            </div>
-          `
-          : '';
+          const agent = getContextTargetAgent();
+          const hasData = Boolean(agent && agent.contextWindow);
 
-        const maxSpike = cw.topSpikes?.length ? Math.max(...cw.topSpikes.map((s) => s.delta), 1) : 1;
-        const spikesHtml = (cw.topSpikes && cw.topSpikes.length > 0)
-          ? cw.topSpikes.map((sp) => {
-              const wPct = Math.max(8, Math.round((sp.delta / maxSpike) * 100));
-              return `
-                <div class="ctx-spike-row">
-                  <div class="row-between" style="flex-wrap:nowrap;">
-                    <span class="mono truncate" style="font-size:11.5px; color:var(--foreground);">${sp.label}</span>
-                    <span class="mono" style="font-size:11.5px; font-weight:600; color:${barCol}; flex-shrink:0;">+${fmtCompactNum(sp.delta)}</span>
-                  </div>
-                  <div class="ctx-bar-track" style="height:4px;">
-                    <div class="ctx-bar-fill" style="width:${wPct}%; background:${barCol};"></div>
-                  </div>
-                </div>
-              `;
-            }).join('')
-          : `<div class="muted" style="font-size:12px;">${d.ctxNoSpikes}</div>`;
+          n.emptyEl.classList.toggle('hidden', hasData);
+          n.mainCard.classList.toggle('hidden', !hasData);
+          n.metricsGrid.classList.toggle('hidden', !hasData);
+          n.timelineCard.classList.toggle('hidden', !hasData);
+          n.spikesSection.classList.toggle('hidden', !hasData);
 
-        elContextView.innerHTML = `
-          <div class="sub-box" style="gap: 8px;">
-            <div class="row-between">
-              <div class="row-center">
-                <span class="title has-tip" tabindex="0" data-tip="${escAttr(d.ctxTipWindow)}">${d.ctxTitle}<span class="tip-icon">?</span></span>
-                <span class="badge">${agent.name}</span>
-              </div>
-              <span class="badge mono">${agent.modelBadge}</span>
-            </div>
-            <div class="row-between" style="align-items:baseline;">
-              <span class="mono" style="font-size: 24px; font-weight: 700; color: ${barCol};">${cw.percent}%</span>
-              <span class="mono muted" style="font-size: 12.5px;">${fmtCompactNum(cw.used)} / ${fmtCompactNum(cw.limit)}</span>
-            </div>
-            <div class="ctx-bar-track">
-              <div class="ctx-bar-fill" style="width: ${Math.max(1, cw.percent)}%; background: ${barCol};"></div>
-            </div>
-            ${swapStrip}
-          </div>
+          if (!hasData) {
+            setText(n.emptyEl, d.ctxNoData);
+            n.warnBanner.classList.add('hidden');
+            return;
+          }
 
-          ${warnBanner}
+          const cw = agent.contextWindow;
+          const barCol = cw.percent >= 85 ? 'var(--error)' : (cw.percent >= 70 ? 'var(--warning)' : 'var(--primary)');
 
-          <div class="ctx-metrics">
-            <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.ctxTipCacheHit)}">
-              <span class="muted has-tip" style="font-size:11px;">${d.ctxCacheHit}<span class="tip-icon">?</span></span>
-              <span class="mono" style="font-size:14px; font-weight:600; color:var(--success);">${cw.cacheHitRate}%</span>
-            </div>
-            <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.ctxTipCacheRead)}">
-              <span class="muted has-tip" style="font-size:11px;">${d.ctxCacheRead}<span class="tip-icon">?</span></span>
-              <span class="mono" style="font-size:14px; font-weight:600;">${fmtCompactNum(cw.lastCacheRead)}</span>
-            </div>
-            <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.ctxTipFreshIn)}">
-              <span class="muted has-tip" style="font-size:11px;">${d.ctxFreshIn}<span class="tip-icon">?</span></span>
-              <span class="mono" style="font-size:14px; font-weight:600;">${fmtCompactNum(cw.lastInput)}</span>
-            </div>
-            <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.ctxTipLastOut)}">
-              <span class="muted has-tip" style="font-size:11px;">${d.ctxLastOut}<span class="tip-icon">?</span></span>
-              <span class="mono" style="font-size:14px; font-weight:600;">${fmtCompactNum(cw.lastOutput)}</span>
-            </div>
-          </div>
+          updateTipLabel(n.titleEl, d.ctxTitle, d.ctxTipWindow);
+          setText(n.agentBadge, agent.name);
+          setText(n.modelBadge, agent.modelBadge);
+          setStyleProp(n.pctEl, 'color', barCol);
+          setText(n.pctEl, `${cw.percent}%`);
+          setText(n.usedEl, `${fmtCompactNum(cw.used)} / ${fmtCompactNum(cw.limit)}`);
+          setStyleProp(n.barFill, 'width', `${Math.max(1, cw.percent)}%`);
+          setStyleProp(n.barFill, 'background', barCol);
 
-          <div class="sub-box" style="gap: 6px;">
-            <div class="row-between" style="font-size:12px;">
-              <span class="muted has-tip" tabindex="0" style="font-weight:500;" data-tip="${escAttr(d.ctxTipTimeline)}">${d.ctxTimeline}<span class="tip-icon">?</span></span>
-              <span class="mono muted">${d.ctxTurns(cw.totalTurns)}</span>
-            </div>
-            ${buildTimelineChartSVG(cw.timeline, cw.limit, barCol)}
-          </div>
+          const hasSwap = Boolean(cw.swapCount > 0 && cw.lastSwap);
+          n.swapStrip.classList.toggle('hidden', !hasSwap);
+          if (hasSwap) {
+            const swapKind = cw.lastSwap.kind === 'thinking-tier-shift' ? 'thinking-tier-shift' : 'model-swap';
+            const swapKindTag = swapKind === 'thinking-tier-shift' ? d.ctxSwapKindTier : d.ctxSwapKindCross;
+            updateTipLabel(
+              n.swapTipEl,
+              d.ctxSwapsLabel(cw.swapCount),
+              d.ctxTipSwaps(cw.lastSwap.from, cw.lastSwap.to, cw.lastSwap.time, swapKind)
+            );
+            setText(n.swapKindBadge, swapKindTag);
+            setStyleProp(n.swapHitEl, 'color', cw.lastSwap.cacheHitRate < 35 ? 'var(--warning)' : 'var(--muted-foreground)');
+            setText(n.swapHitEl, d.ctxLastSwapHit(cw.lastSwap.cacheHitRate));
+          }
 
-          <div style="display:flex; flex-direction:column; gap:6px;">
-            <div class="muted" style="font-size:12px; font-weight:500;">
-              <span class="has-tip" tabindex="0" data-tip="${escAttr(d.ctxTipSpikes)}">${d.ctxTopSpikes}<span class="tip-icon">?</span></span>
-            </div>
-            ${spikesHtml}
-          </div>
+          if (cw.percent >= 85) {
+            n.warnBanner.classList.remove('hidden');
+            setStyleProp(n.warnBanner, 'borderColor', 'var(--error)');
+            setStyleProp(n.warnBanner, 'color', 'var(--error)');
+            setText(n.warnBanner, `⚠ ${d.ctxCompactCrit}`);
+          } else if (cw.percent >= 70) {
+            n.warnBanner.classList.remove('hidden');
+            setStyleProp(n.warnBanner, 'borderColor', 'var(--warning)');
+            setStyleProp(n.warnBanner, 'color', 'var(--warning)');
+            setText(n.warnBanner, `⚠ ${d.ctxCompactWarn}`);
+          } else {
+            n.warnBanner.classList.add('hidden');
+          }
 
-          ${qgHtml}
-        `;
+          setAttr(n.mCacheHit, 'data-tip', d.ctxTipCacheHit);
+          updateTipLabel(n.mCacheHit._refs.label, d.ctxCacheHit);
+          setText(n.mCacheHit._refs.value, `${cw.cacheHitRate}%`);
+
+          setAttr(n.mCacheRead, 'data-tip', d.ctxTipCacheRead);
+          updateTipLabel(n.mCacheRead._refs.label, d.ctxCacheRead);
+          setText(n.mCacheRead._refs.value, fmtCompactNum(cw.lastCacheRead));
+
+          setAttr(n.mFreshIn, 'data-tip', d.ctxTipFreshIn);
+          updateTipLabel(n.mFreshIn._refs.label, d.ctxFreshIn);
+          setText(n.mFreshIn._refs.value, fmtCompactNum(cw.lastInput));
+
+          setAttr(n.mLastOut, 'data-tip', d.ctxTipLastOut);
+          updateTipLabel(n.mLastOut._refs.label, d.ctxLastOut);
+          setText(n.mLastOut._refs.value, fmtCompactNum(cw.lastOutput));
+
+          updateTipLabel(n.timelineTip, d.ctxTimeline, d.ctxTipTimeline);
+          setText(n.turnsEl, d.ctxTurns(cw.totalTurns));
+          updateTimelineChart(n.timelineChart, cw.timeline, cw.limit, barCol);
+
+          updateTipLabel(n.spikesTip, d.ctxTopSpikes, d.ctxTipSpikes);
+          const hasSpikes = Array.isArray(cw.topSpikes) && cw.topSpikes.length > 0;
+          if (!hasSpikes) {
+            reconcileKeyedChildren(
+              n.spikesList,
+              [{ kind: 'empty', key: 'empty', text: d.ctxNoSpikes }],
+              (entry) => entry.key,
+              () => createEl('div', 'muted', 'font-size:12px;'),
+              (node, entry) => setText(node, entry.text)
+            );
+          } else {
+            const maxSpike = Math.max(...cw.topSpikes.map((s) => s.delta), 1);
+            const seenSpikes = new Map();
+            const spikeEntries = cw.topSpikes.map((sp) => {
+              const base = `${sp.time || ''}|${sp.tool || ''}|${sp.label || ''}`;
+              const idx = seenSpikes.get(base) || 0;
+              seenSpikes.set(base, idx + 1);
+              return { key: `${base}|${idx}`, sp };
+            });
+            reconcileKeyedChildren(
+              n.spikesList,
+              spikeEntries,
+              (entry) => entry.key,
+              createSpikeRow,
+              (row, entry) => {
+                const sp = entry.sp;
+                const wPct = Math.max(8, Math.round((sp.delta / maxSpike) * 100));
+                setText(row._refs.labelEl, sp.label);
+                setStyleProp(row._refs.deltaEl, 'color', barCol);
+                setText(row._refs.deltaEl, `+${fmtCompactNum(sp.delta)}`);
+                setStyleProp(row._refs.fill, 'width', `${wPct}%`);
+                setStyleProp(row._refs.fill, 'background', barCol);
+              }
+            );
+          }
+        });
       }
 
       function renderAll() {
@@ -1636,6 +2336,7 @@
         else renderContextView();
         renderInspector();
         renderFeed();
+        syncActiveTooltip();
       }
 
       async function pollLiveState(force) {
@@ -1787,6 +2488,38 @@
         loadDemoMode();
       });
 
+      elStudioView.addEventListener('click', (e) => {
+        const toggleBtn = e.target && e.target.closest ? e.target.closest('.btn-toggle-swarm-expand') : null;
+        if (toggleBtn && elStudioView.contains(toggleBtn)) {
+          state.showAllSwarmInStudio = !state.showAllSwarmInStudio;
+          renderStudioView();
+          return;
+        }
+        const agentBtn = e.target && e.target.closest ? e.target.closest('[data-agent-id]') : null;
+        if (agentBtn && elStudioView.contains(agentBtn)) {
+          state.selectedId = agentBtn.dataset.agentId;
+          renderAll();
+        }
+      });
+
+      elMapView.addEventListener('click', (e) => {
+        const agentBtn = e.target && e.target.closest ? e.target.closest('[data-agent-id]') : null;
+        if (agentBtn && elMapView.contains(agentBtn)) {
+          state.selectedId = agentBtn.dataset.agentId;
+          renderAll();
+        }
+      });
+
+      elLiveFeed.addEventListener('click', (e) => {
+        const feedBtn = e.target && e.target.closest ? e.target.closest('[data-agent-id]') : null;
+        if (feedBtn && elLiveFeed.contains(feedBtn)) {
+          state.bottomTab = 'selected';
+          state.selectedId = feedBtn.dataset.agentId;
+          renderAll();
+          elPanelSelected.focus({ preventScroll: true });
+        }
+      });
+
       // Lightweight viewport-clamped hover/focus tooltip for [data-tip] elements
       const elTooltip = document.createElement('div');
       elTooltip.className = 'agy-tooltip';
@@ -1797,6 +2530,16 @@
       function hideTooltip() {
         activeTipEl = null;
         elTooltip.classList.remove('visible');
+      }
+
+      function syncActiveTooltip() {
+        if (!activeTipEl) return;
+        const text = activeTipEl.dataset ? activeTipEl.dataset.tip : '';
+        if (!isElementVisible(activeTipEl) || !text) {
+          hideTooltip();
+          return;
+        }
+        setText(elTooltip, text);
       }
 
       function showTooltip(target) {
