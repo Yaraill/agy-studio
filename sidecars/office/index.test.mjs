@@ -468,18 +468,16 @@ test('data-agent-id click binding and [data-tip] tooltip work with special chara
 
 function extractStyleBlock(html) {
   const match = html.match(/<style>([\s\S]*?)<\/style>/);
-  assert.ok(match, 'Expected a <style> block in index.html');
+  assert.ok(match, 'Expected inline <style> block in index.html');
   return match[1];
 }
 
-function parseRootTokens(css) {
-  const rootMatch = css.match(/:root\s*\{([\s\S]*?)\}/);
-  assert.ok(rootMatch, 'Expected a :root block in index.html stylesheet');
-  const tokens = {};
-  for (const [, name, value] of rootMatch[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
-    tokens[name] = value.trim();
+function parseCssVars(cssBlock) {
+  const vars = {};
+  for (const m of cssBlock.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+    vars[m[1]] = m[2].trim();
   }
-  return tokens;
+  return vars;
 }
 
 function parseCssRuleBlock(css, selector) {
@@ -491,16 +489,22 @@ function parseCssRuleBlock(css, selector) {
 }
 
 function hexToRgb(hex) {
-  const match = /^#([0-9a-f]{6})$/i.exec(hex.trim());
-  assert.ok(match, `Expected 6-digit hex color, received "${hex}"`);
-  const value = parseInt(match[1], 16);
-  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+  const clean = hex.replace(/^#/, '');
+  const full = clean.length === 3
+    ? clean.split('').map((c) => c + c).join('')
+    : clean;
+  assert.match(full, /^[0-9a-f]{6}$/i, `Expected 6-digit hex color, got ${hex}`);
+  return [
+    parseInt(full.slice(0, 2), 16),
+    parseInt(full.slice(2, 4), 16),
+    parseInt(full.slice(4, 6), 16),
+  ];
 }
 
 function relativeLuminance(hex) {
-  const [r, g, b] = hexToRgb(hex).map((channel) => {
-    const srgb = channel / 255;
-    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  const [r, g, b] = hexToRgb(hex).map((v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
   });
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
@@ -508,59 +512,134 @@ function relativeLuminance(hex) {
 function contrastRatio(hexA, hexB) {
   const l1 = relativeLuminance(hexA);
   const l2 = relativeLuminance(hexB);
-  const lighter = Math.max(l1, l2);
-  const darker = Math.min(l1, l2);
-  return (lighter + 0.05) / (darker + 0.05);
+  const [bright, dark] = l1 >= l2 ? [l1, l2] : [l2, l1];
+  return (bright + 0.05) / (dark + 0.05);
 }
+
+test('dual color-scheme tokens and WCAG contrast ratios pass in dark and light modes', () => {
+  const css = extractStyleBlock(HTML_SRC);
+
+  const rootMatch = css.match(/:root\s*\{([\s\S]*?)\}/);
+  assert.ok(rootMatch, 'Expected :root token block');
+  assert.match(rootMatch[1], /color-scheme\s*:\s*dark light\s*;/, ':root must retain color-scheme: dark light');
+
+  const lightMatch = css.match(/@media\s*\(\s*prefers-color-scheme\s*:\s*light\s*\)\s*\{\s*:root\s*\{([\s\S]*?)\}\s*\}/);
+  assert.ok(lightMatch, 'Expected @media (prefers-color-scheme: light) :root override block');
+
+  const darkVars = parseCssVars(rootMatch[1]);
+  const lightVars = { ...darkVars, ...parseCssVars(lightMatch[1]) };
+
+  // Required dark focus tokens
+  assert.equal(darkVars['--focus-ring'], '#7dd3fc');
+  assert.equal(darkVars['--focus-ring-offset'], '#0b0f17');
+
+  // Required light surface, text, primary, secondary, accent, and focus tokens
+  const expectedLightTokens = {
+    '--background': '#f8fafc',
+    '--content': '#f1f5f9',
+    '--card': '#ffffff',
+    '--card-border': '#cbd5e1',
+    '--border': '#94a3b8',
+    '--foreground': '#0f172a',
+    '--muted-foreground': '#475569',
+    '--primary': '#0284c7',
+    '--primary-foreground': '#ffffff',
+    '--secondary': '#e2e8f0',
+    '--secondary-foreground': '#0f172a',
+    '--accent': '#dbeafe',
+    '--focus-ring': '#0369a1',
+    '--focus-ring-offset': '#ffffff',
+  };
+  for (const [token, expected] of Object.entries(expectedLightTokens)) {
+    assert.equal(lightVars[token], expected, `Light token ${token} should equal ${expected}`);
+  }
+
+  // WCAG 2.2 SC 1.4.11: Focus ring >= 3:1 against all adjacent surfaces in both schemes
+  for (const [schemeName, vars] of [['dark', darkVars], ['light', lightVars]]) {
+    for (const surface of ['--background', '--content', '--card', '--secondary', '--focus-ring-offset']) {
+      const ratio = contrastRatio(vars['--focus-ring'], vars[surface]);
+      assert.ok(
+        ratio >= 3.0,
+        `${schemeName} --focus-ring (${vars['--focus-ring']}) vs ${surface} (${vars[surface]}) must be >= 3:1, got ${ratio.toFixed(2)}:1`
+      );
+    }
+  }
+
+  // WCAG 2.2 Technique C40 contrast bounds on active primary controls
+  assert.ok(contrastRatio(lightVars['--focus-ring'], lightVars['--secondary']) >= 4.8);
+  assert.ok(contrastRatio(lightVars['--focus-ring'], lightVars['--focus-ring-offset']) >= 5.9);
+  assert.ok(contrastRatio(darkVars['--focus-ring'], darkVars['--secondary']) >= 8.7);
+  assert.ok(contrastRatio(darkVars['--focus-ring'], darkVars['--focus-ring-offset']) >= 11.4);
+
+  // WCAG 2.2 SC 1.4.3: Primary text, muted labels, and status text >= 4.5:1 on light surfaces
+  for (const surface of ['--card', '--content', '--background']) {
+    for (const textToken of ['--foreground', '--muted-foreground', '--success', '--warning', '--error']) {
+      const ratio = contrastRatio(lightVars[textToken], lightVars[surface]);
+      assert.ok(
+        ratio >= 4.5,
+        `light ${textToken} (${lightVars[textToken]}) on ${surface} (${lightVars[surface]}) must be >= 4.5:1, got ${ratio.toFixed(2)}:1`
+      );
+    }
+  }
+});
 
 test('WCAG 2.2 AA contrast ratios hold for all semantic border, track, and text tokens', () => {
   const css = extractStyleBlock(HTML_SRC);
-  const tokens = parseRootTokens(css);
+  const rootMatch = css.match(/:root\s*\{([\s\S]*?)\}/);
+  assert.ok(rootMatch, 'Expected :root block in index.html stylesheet');
+  const lightMatch = css.match(/@media\s*\(\s*prefers-color-scheme\s*:\s*light\s*\)\s*\{\s*:root\s*\{([\s\S]*?)\}\s*\}/);
+  assert.ok(lightMatch, 'Expected @media (prefers-color-scheme: light) :root override block');
+
+  const darkTokens = parseCssVars(rootMatch[1]);
+  const lightTokens = { ...darkTokens, ...parseCssVars(lightMatch[1]) };
 
   const surfaces = ['--background', '--content', '--card', '--secondary'];
-  for (const surface of surfaces) {
-    assert.ok(tokens[surface], `Missing surface token ${surface}`);
-  }
-
   const nonTextTokens = [
     '--border-interactive',
     '--border-interactive-hover',
     '--track-border',
   ];
-  for (const token of nonTextTokens) {
-    assert.ok(tokens[token], `Missing non-text contrast token ${token}`);
-    for (const surface of surfaces) {
-      const ratio = contrastRatio(tokens[token], tokens[surface]);
-      assert.ok(
-        ratio >= 3.0,
-        `${token} (${tokens[token]}) on ${surface} (${tokens[surface]}) has contrast ${ratio.toFixed(2)}:1 (< 3.0:1 WCAG SC 1.4.11)`
-      );
-    }
-  }
-
-  for (const surface of surfaces) {
-    const resting = contrastRatio(tokens['--border-interactive'], tokens[surface]);
-    const hover = contrastRatio(tokens['--border-interactive-hover'], tokens[surface]);
-    assert.ok(
-      hover > resting,
-      `--border-interactive-hover (${hover.toFixed(2)}:1) must exceed --border-interactive (${resting.toFixed(2)}:1) on ${surface}`
-    );
-  }
-
   const textTokens = [
     '--foreground',
     '--secondary-foreground',
     '--muted-foreground',
     '--muted-subtle',
   ];
-  for (const token of textTokens) {
-    assert.ok(tokens[token], `Missing text contrast token ${token}`);
+
+  for (const [schemeName, tokens] of [['dark', darkTokens], ['light', lightTokens]]) {
     for (const surface of surfaces) {
-      const ratio = contrastRatio(tokens[token], tokens[surface]);
+      assert.ok(tokens[surface], `Missing ${schemeName} surface token ${surface}`);
+    }
+
+    for (const token of nonTextTokens) {
+      assert.ok(tokens[token], `Missing ${schemeName} non-text contrast token ${token}`);
+      for (const surface of surfaces) {
+        const ratio = contrastRatio(tokens[token], tokens[surface]);
+        assert.ok(
+          ratio >= 3.0,
+          `${schemeName} ${token} (${tokens[token]}) on ${surface} (${tokens[surface]}) has contrast ${ratio.toFixed(2)}:1 (< 3.0:1 WCAG SC 1.4.11)`
+        );
+      }
+    }
+
+    for (const surface of surfaces) {
+      const resting = contrastRatio(tokens['--border-interactive'], tokens[surface]);
+      const hover = contrastRatio(tokens['--border-interactive-hover'], tokens[surface]);
       assert.ok(
-        ratio >= 4.5,
-        `${token} (${tokens[token]}) on ${surface} (${tokens[surface]}) has contrast ${ratio.toFixed(2)}:1 (< 4.5:1 WCAG SC 1.4.3)`
+        hover > resting,
+        `${schemeName} --border-interactive-hover (${hover.toFixed(2)}:1) must exceed --border-interactive (${resting.toFixed(2)}:1) on ${surface}`
       );
+    }
+
+    for (const token of textTokens) {
+      assert.ok(tokens[token], `Missing ${schemeName} text contrast token ${token}`);
+      for (const surface of surfaces) {
+        const ratio = contrastRatio(tokens[token], tokens[surface]);
+        assert.ok(
+          ratio >= 4.5,
+          `${schemeName} ${token} (${tokens[token]}) on ${surface} (${tokens[surface]}) has contrast ${ratio.toFixed(2)}:1 (< 4.5:1 WCAG SC 1.4.3)`
+        );
+      }
     }
   }
 });
@@ -629,3 +708,73 @@ test('interactive controls use semantic contrast tokens and avoid alpha dimming'
   );
 });
 
+test('focus-visible, C40 active halo, inset clipped rings, and forced-colors rules are defined', () => {
+  const css = extractStyleBlock(HTML_SRC);
+
+  // Shared G195 :focus-visible rule
+  assert.match(
+    css,
+    /button:focus-visible,\s*summary:focus-visible,\s*\[tabindex\]:not\(\[tabindex="-1"\]\):focus-visible,\s*a\[href\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-ring\);[^}]*outline-offset:\s*2px;/s
+  );
+
+  // C40 halo on active primary controls and selected desk cards
+  assert.match(
+    css,
+    /\.seg-btn\.active:focus-visible,\s*\.btn-action\.primary:focus-visible,\s*\.desk-card\.selected:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-ring\);[^}]*box-shadow:\s*0 0 0 2px var\(--focus-ring-offset\);/s
+  );
+
+  // Inset focus rings for overflow:hidden ancestors (.floor-box .desk-card and .panel-flush .seg-btn)
+  assert.match(
+    css,
+    /\.floor-box \.desk-card:focus-visible,[\s\S]*?\.panel-flush \.seg-btn:focus-visible[\s\S]*?\{[^}]*outline:\s*2px solid var\(--focus-ring\);[^}]*outline-offset:\s*-2px;[^}]*box-shadow:\s*inset 0 0 0 4px var\(--focus-ring-offset\);/s
+  );
+
+  // Forced-colors mode preserves solid 2px focus outlines (outer and inset)
+  const forcedStart = css.indexOf('@media (forced-colors: active)');
+  assert.ok(forcedStart !== -1, 'Expected @media (forced-colors: active) block');
+  const forcedBlock = css.slice(forcedStart);
+  assert.match(forcedBlock, /outline:\s*2px solid Highlight;/);
+  assert.match(forcedBlock, /outline-offset:\s*2px;/);
+  assert.match(forcedBlock, /outline-offset:\s*-2px;/);
+});
+
+test('tooltips, workstation SVGs, and timeline charts use theme-aware CSS variables', () => {
+  const css = extractStyleBlock(HTML_SRC);
+  assert.match(css, /\.agy-tooltip\s*\{[^}]*box-shadow:\s*0 6px 18px var\(--tooltip-shadow\);/s);
+
+  const { exports } = loadWebviewRuntime();
+
+  const activeSvg = exports.buildPixelWorkstationSVG({
+    shirtColor: '#06b6d4',
+    provider: 'antigravity',
+    status: 'active',
+    stateKind: 'exec',
+    propType: 'board',
+  }, true);
+  assert.ok(activeSvg.includes('fill="var(--svg-floor-shadow)"'));
+  assert.ok(activeSvg.includes('fill="var(--svg-chair)"'));
+  assert.ok(activeSvg.includes('fill="var(--svg-monitor)"'));
+  assert.ok(activeSvg.includes('fill="var(--success)"'));
+  assert.ok(activeSvg.includes('fill="var(--svg-frame)"'));
+  assert.ok(activeSvg.includes('fill="var(--primary)"'));
+
+  const idleSvg = exports.buildPixelWorkstationSVG({
+    shirtColor: '#8b5cf6',
+    provider: 'copilot',
+    status: 'idle',
+    stateKind: 'idle',
+    propType: 'coffee',
+  }, false);
+  assert.ok(idleSvg.includes('fill="var(--svg-screen-idle)"'));
+  assert.ok(idleSvg.includes('fill="var(--svg-mug)"'));
+  assert.ok(idleSvg.includes('fill="var(--muted-foreground)"'));
+
+  const chartSvg = exports.buildTimelineChartSVG(
+    [{ step: 1, time: '14:40:00', used: 38200 }, { step: 2, time: '14:45:00', used: 178400 }],
+    1000000,
+    'var(--primary)'
+  );
+  assert.ok(chartSvg.includes('stroke="var(--chart-grid)"'));
+  assert.ok(chartSvg.includes('style="stop-color:var(--primary); stop-opacity:0.32"'));
+  assert.ok(chartSvg.includes('stroke="var(--content)"'));
+});
