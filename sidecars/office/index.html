@@ -391,6 +391,82 @@
       opacity: 0.72;
       padding-top: 2px;
     }
+    .ctx-timeline-details {
+      border-top: 1px solid var(--card-border);
+      padding-top: 4px;
+    }
+    .ctx-timeline-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 28px;
+      padding: 4px 2px;
+      cursor: pointer;
+      user-select: none;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted-foreground);
+      list-style: none;
+    }
+    .ctx-timeline-summary::-webkit-details-marker {
+      display: none;
+    }
+    .ctx-timeline-summary:hover {
+      color: var(--foreground);
+    }
+    .ctx-timeline-summary:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+    .ctx-timeline-chevron {
+      display: inline-block;
+      transition: transform 0.15s ease;
+      font-size: 11px;
+      line-height: 1;
+    }
+    .ctx-timeline-details[open] .ctx-timeline-chevron {
+      transform: rotate(90deg);
+    }
+    .ctx-timeline-table-wrap {
+      max-height: 180px;
+      overflow-y: auto;
+      margin-top: 4px;
+      border: 1px solid var(--card-border);
+      border-radius: 6px;
+      background: var(--background);
+    }
+    .ctx-timeline-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+    }
+    .ctx-timeline-table caption {
+      text-align: left;
+      font-size: 11px;
+      color: var(--muted-foreground);
+      padding: 6px 8px 4px;
+      background: var(--background);
+    }
+    .ctx-timeline-table th,
+    .ctx-timeline-table td {
+      padding: 4px 8px;
+      text-align: left;
+      border-top: 1px solid var(--card-border);
+    }
+    .ctx-timeline-table thead th {
+      position: sticky;
+      top: 0;
+      background: var(--content);
+      color: var(--muted-foreground);
+      font-weight: 600;
+      z-index: 1;
+    }
+    .ctx-timeline-table th.num,
+    .ctx-timeline-table td.num {
+      text-align: right;
+    }
   </style>
 </head>
 <body>
@@ -602,6 +678,14 @@
           ctxFreshIn: 'Fresh Input',
           ctxLastOut: 'Last Output',
           ctxTimeline: 'Context Growth Timeline',
+          ctxTimelineChartTitle: 'Context growth timeline chart',
+          ctxTimelineChartDesc: (count, minTok, maxTok, latestTok) => `${count} points plotted, ranging from ${minTok} to ${maxTok} tokens; latest ${latestTok} tokens.`,
+          ctxTimelineEmpty: 'Not enough timeline points yet to plot a growth chart.',
+          ctxTimelineTableToggle: (n) => `View timeline data table (${n} ${n === 1 ? 'point' : 'points'})`,
+          ctxTimelineTableCaption: 'Context window token usage over time',
+          ctxColStep: 'Step',
+          ctxColTime: 'Time',
+          ctxColTokens: 'Tokens',
           ctxTurns: (n) => `${n} turns`,
           ctxTopSpikes: 'Top Context Spikes',
           ctxNoSpikes: 'No major context spikes recorded in recent steps.',
@@ -718,6 +802,14 @@
           ctxFreshIn: 'Yeni Girdi',
           ctxLastOut: 'Son Çıktı',
           ctxTimeline: 'Context Büyüme Grafiği',
+          ctxTimelineChartTitle: 'Context büyüme grafiği',
+          ctxTimelineChartDesc: (count, minTok, maxTok, latestTok) => `${count} nokta çizildi, ${minTok} ile ${maxTok} token arasında; son değer ${latestTok} token.`,
+          ctxTimelineEmpty: 'Büyüme grafiği çizmek için henüz yeterli zaman çizelgesi noktası yok.',
+          ctxTimelineTableToggle: (n) => `Zaman çizelgesi veri tablosunu göster (${n} nokta)`,
+          ctxTimelineTableCaption: 'Zaman içinde context penceresi token kullanımı',
+          ctxColStep: 'Adım',
+          ctxColTime: 'Saat',
+          ctxColTokens: 'Token',
           ctxTurns: (n) => `${n} adım`,
           ctxTopSpikes: 'En Çok Token Büyüten Adımlar',
           ctxNoSpikes: 'Son adımlarda belirgin bir context sıçraması yok.',
@@ -807,6 +899,7 @@
         leadOrchId: null,
         selectedId: null,
         showAllSwarmInStudio: false,
+        timelineTableOpen: false,
         demoSwarmSpawned: false,
         etag: '',
         agents: [],
@@ -1409,8 +1502,9 @@
       }
 
       function buildTimelineChartSVG(timeline, limit, accentColor) {
+        const d = t();
         if (!Array.isArray(timeline) || timeline.length < 2) {
-          return `<div class="muted" style="text-align:center; padding:18px 0; font-size:12px;">—</div>`;
+          return `<div class="muted" style="text-align:center; padding:18px 0; font-size:12px;">${escapeHtml(d.ctxTimelineEmpty)}</div>`;
         }
         const safeAccent = safeCssColor(accentColor, 'var(--primary)');
         const W = 400;
@@ -1418,9 +1512,12 @@
         const padX = 6;
         const padY = 8;
         const numericLimit = Math.max(0, Number(limit) || 0);
-        const maxVal = Math.max(...timeline.map((p) => Math.max(0, Number(p?.used) || 0)), Math.round(numericLimit * 0.1), 1000);
+        const usedVals = timeline.map((p) => Math.max(0, Number(p?.used) || 0));
+        const minUsed = Math.min(...usedVals);
+        const maxUsed = Math.max(...usedVals);
+        const maxVal = Math.max(maxUsed, Math.round(numericLimit * 0.1), 1000);
         const pts = timeline.map((p, idx) => {
-          const used = Math.max(0, Number(p?.used) || 0);
+          const used = usedVals[idx];
           const x = padX + (idx / (timeline.length - 1)) * (W - padX * 2);
           const y = H - padY - (used / maxVal) * (H - padY * 2);
           return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), used, time: p?.time };
@@ -1428,20 +1525,70 @@
         const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ');
         const areaPath = `${linePath} L${pts[pts.length - 1].x},${H - padY} L${pts[0].x},${H - padY} Z`;
         const last = pts[pts.length - 1];
+        const chartTitle = escapeHtml(d.ctxTimelineChartTitle);
+        const chartDesc = escapeHtml(
+          d.ctxTimelineChartDesc(
+            pts.length,
+            fmtCompactNum(minUsed),
+            fmtCompactNum(maxUsed),
+            fmtCompactNum(last.used)
+          )
+        );
         return `
-          <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:92px; display:block;" preserveAspectRatio="none">
+          <svg role="img" aria-labelledby="ctx-timeline-title" aria-describedby="ctx-timeline-desc" viewBox="0 0 ${W} ${H}" style="width:100%; height:92px; display:block;" preserveAspectRatio="none">
+            <title id="ctx-timeline-title">${chartTitle}</title>
+            <desc id="ctx-timeline-desc">${chartDesc}</desc>
             <defs>
               <linearGradient id="ctxGrad" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stop-color="${safeAccent}" stop-opacity="0.32"/>
                 <stop offset="100%" stop-color="${safeAccent}" stop-opacity="0.02"/>
               </linearGradient>
             </defs>
-            <line x1="${padX}" y1="${padY}" x2="${W - padX}" y2="${padY}" stroke="var(--card-border)" stroke-dasharray="3 3" stroke-width="1"/>
-            <line x1="${padX}" y1="${H / 2}" x2="${W - padX}" y2="${H / 2}" stroke="var(--card-border)" stroke-dasharray="3 3" stroke-width="1"/>
-            <path d="${areaPath}" fill="url(#ctxGrad)"/>
-            <path d="${linePath}" fill="none" stroke="${safeAccent}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-            <circle cx="${last.x}" cy="${last.y}" r="3.5" fill="${safeAccent}"/>
+            <line aria-hidden="true" x1="${padX}" y1="${padY}" x2="${W - padX}" y2="${padY}" stroke="var(--card-border)" stroke-dasharray="3 3" stroke-width="1"/>
+            <line aria-hidden="true" x1="${padX}" y1="${H / 2}" x2="${W - padX}" y2="${H / 2}" stroke="var(--card-border)" stroke-dasharray="3 3" stroke-width="1"/>
+            <path aria-hidden="true" d="${areaPath}" fill="url(#ctxGrad)"/>
+            <path aria-hidden="true" d="${linePath}" fill="none" stroke="${safeAccent}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+            <circle aria-hidden="true" cx="${last.x}" cy="${last.y}" r="3.5" fill="${safeAccent}"/>
           </svg>
+        `;
+      }
+
+      function buildTimelineDataTable(timeline, d) {
+        if (!Array.isArray(timeline) || timeline.length === 0) return '';
+        const rowsHtml = timeline.map((p, idx) => {
+          const stepVal = p && p.step !== undefined && p.step !== null ? p.step : idx + 1;
+          const timeVal = p && p.time ? p.time : '—';
+          const usedVal = Math.max(0, Number(p?.used) || 0);
+          return `
+            <tr>
+              <td class="mono">${escapeHtml(stepVal)}</td>
+              <td class="mono">${escapeHtml(timeVal)}</td>
+              <td class="mono num">${escapeHtml(fmtCompactNum(usedVal))}</td>
+            </tr>
+          `;
+        }).join('');
+        return `
+          <details class="ctx-timeline-details"${state.timelineTableOpen ? ' open' : ''}>
+            <summary class="ctx-timeline-summary">
+              <span>${escapeHtml(d.ctxTimelineTableToggle(timeline.length))}</span>
+              <span class="ctx-timeline-chevron" aria-hidden="true">▸</span>
+            </summary>
+            <div class="ctx-timeline-table-wrap">
+              <table class="ctx-timeline-table">
+                <caption>${escapeHtml(d.ctxTimelineTableCaption)}</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">${escapeHtml(d.ctxColStep)}</th>
+                    <th scope="col">${escapeHtml(d.ctxColTime)}</th>
+                    <th scope="col" class="num">${escapeHtml(d.ctxColTokens)}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${rowsHtml}
+                </tbody>
+              </table>
+            </div>
+          </details>
         `;
       }
 
@@ -1653,6 +1800,7 @@
               <span class="mono muted">${escapeHtml(d.ctxTurns(cw.totalTurns))}</span>
             </div>
             ${buildTimelineChartSVG(cw.timeline, cw.limit, barCol)}
+            ${buildTimelineDataTable(cw.timeline, d)}
           </div>
 
           <div style="display:flex; flex-direction:column; gap:6px;">
@@ -1664,6 +1812,12 @@
 
           ${qgHtml}
         `;
+
+        elContextView.querySelectorAll('.ctx-timeline-details').forEach((detailsEl) => {
+          detailsEl.addEventListener('toggle', () => {
+            state.timelineTableOpen = Boolean(detailsEl.open);
+          });
+        });
       }
 
       function renderAll() {

@@ -465,3 +465,112 @@ test('data-agent-id click binding and [data-tip] tooltip work with special chara
   assert.equal(exports.elTooltip.textContent, tipTarget.dataset.tip);
   assert.equal(exports.elTooltip.innerHTML, '');
 });
+
+test('buildTimelineChartSVG emits accessible SVG semantics in EN and TR and localized empty state', () => {
+  const { exports } = loadWebviewRuntime();
+  const sample = [
+    { step: 1, time: '14:40:00', used: 38200 },
+    { step: 3, time: '14:42:10', used: 62500 },
+    { step: 5, time: '14:44:22', used: 178400 },
+  ];
+
+  for (const lang of ['en', 'tr']) {
+    exports.state.lang = lang;
+    const d = exports.t();
+
+    const svgHtml = exports.buildTimelineChartSVG(sample, 1000000, 'var(--primary)');
+    assert.match(svgHtml, /<svg[^>]*role="img"/);
+    assert.match(svgHtml, /<svg[^>]*aria-labelledby="ctx-timeline-title"/);
+    assert.match(svgHtml, /<svg[^>]*aria-describedby="ctx-timeline-desc"/);
+    assert.ok(svgHtml.includes(`<title id="ctx-timeline-title">${exports.escapeHtml(d.ctxTimelineChartTitle)}</title>`));
+    assert.ok(svgHtml.includes(`<desc id="ctx-timeline-desc">${exports.escapeHtml(d.ctxTimelineChartDesc(3, '38.2k', '178.4k', '178.4k'))}</desc>`));
+    assert.match(svgHtml, /<line aria-hidden="true"/);
+    assert.match(svgHtml, /<path aria-hidden="true"/);
+    assert.match(svgHtml, /<circle aria-hidden="true"/);
+
+    // <title> and <desc> must be the first children of <svg>
+    const titleIdx = svgHtml.indexOf('<title id="ctx-timeline-title">');
+    const descIdx = svgHtml.indexOf('<desc id="ctx-timeline-desc">');
+    const defsIdx = svgHtml.indexOf('<defs>');
+    assert.ok(titleIdx > 0 && descIdx > titleIdx && defsIdx > descIdx);
+
+    // Empty / <2 points should show localized empty-state message instead of bare dash
+    const emptyHtml = exports.buildTimelineChartSVG([{ step: 1, time: '14:40:00', used: 1000 }], 1000000, 'var(--primary)');
+    assert.ok(emptyHtml.includes(exports.escapeHtml(d.ctxTimelineEmpty)));
+    assert.ok(!emptyHtml.includes('>—<'));
+  }
+});
+
+test('renderContextView renders collapsible timeline data table, escapes timeline fields, and preserves open state', () => {
+  const { exports, elements } = loadWebviewRuntime();
+  const timeline = [
+    { step: `1${CANARY}`, time: `14:40:00${ATTR_BREAKOUT}`, used: 38200 },
+    { step: 2, time: '14:45:00', used: 178400 },
+  ];
+  exports.state.agents = [
+    {
+      id: 'orch-1',
+      name: 'Argon',
+      modelBadge: 'Gemini 4',
+      role: 'Orchestrator',
+      provider: 'antigravity',
+      providerLabel: 'Antigravity',
+      category: 'orchestrator',
+      status: 'active',
+      stateKind: 'plan',
+      humanStatus: 'Planning',
+      humanSummary: 'Planning',
+      tool: 'read_file',
+      target: 'file.ts',
+      thinking: '',
+      tokens: 10000,
+      elapsedSec: 30,
+      shirtColor: '#38bdf8',
+      parentId: null,
+      parentName: null,
+      propType: 'board',
+      history: [],
+      contextWindow: {
+        used: 178400,
+        limit: 1000000,
+        percent: 17.8,
+        lastInput: 4000,
+        lastCacheRead: 170000,
+        lastOutput: 1200,
+        cacheHitRate: 97.7,
+        swapCount: 0,
+        lastSwap: null,
+        totalTurns: 2,
+        timeline,
+        topSpikes: [],
+      },
+    },
+  ];
+  exports.state.leadOrchId = 'orch-1';
+  exports.state.selectedId = 'orch-1';
+
+  for (const lang of ['en', 'tr']) {
+    exports.state.lang = lang;
+    exports.state.timelineTableOpen = false;
+    exports.renderContextView();
+    const d = exports.t();
+    const collapsedHtml = elements.get('context-view').innerHTML;
+
+    assertNoRawInjection(collapsedHtml, `[${lang}] timeline table`);
+    assert.ok(collapsedHtml.includes('<details class="ctx-timeline-details">'));
+    assert.ok(collapsedHtml.includes(`<summary class="ctx-timeline-summary">`));
+    assert.ok(collapsedHtml.includes(exports.escapeHtml(d.ctxTimelineTableToggle(2))));
+    assert.ok(collapsedHtml.includes(`<caption>${exports.escapeHtml(d.ctxTimelineTableCaption)}</caption>`));
+    assert.ok(collapsedHtml.includes(`<th scope="col">${exports.escapeHtml(d.ctxColStep)}</th>`));
+    assert.ok(collapsedHtml.includes(`<th scope="col">${exports.escapeHtml(d.ctxColTime)}</th>`));
+    assert.ok(collapsedHtml.includes(`<th scope="col" class="num">${exports.escapeHtml(d.ctxColTokens)}</th>`));
+    assert.ok(collapsedHtml.includes('38.2k'));
+    assert.ok(collapsedHtml.includes('178.4k'));
+
+    // When state.timelineTableOpen is true, re-render keeps the <details open> attribute
+    exports.state.timelineTableOpen = true;
+    exports.renderContextView();
+    const openHtml = elements.get('context-view').innerHTML;
+    assert.ok(openHtml.includes('<details class="ctx-timeline-details" open>'));
+  }
+});
