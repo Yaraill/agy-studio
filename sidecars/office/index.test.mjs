@@ -465,3 +465,120 @@ test('data-agent-id click binding and [data-tip] tooltip work with special chara
   assert.equal(exports.elTooltip.textContent, tipTarget.dataset.tip);
   assert.equal(exports.elTooltip.innerHTML, '');
 });
+
+function extractInlineStyle() {
+  const styleMatch = HTML_SRC.match(/<style>([\s\S]*?)<\/style>/i);
+  assert.ok(styleMatch, 'Expected inline <style> block in index.html');
+  return styleMatch[1];
+}
+
+function parseRootTokens(css) {
+  const rootMatch = css.match(/:root\s*\{([\s\S]*?)\}/);
+  assert.ok(rootMatch, 'Expected :root rule in inline stylesheet');
+  const tokens = {};
+  for (const [, name, value] of rootMatch[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+    tokens[name] = value.trim();
+  }
+  return { rootBody: rootMatch[1], tokens };
+}
+
+function hexToRgb(hex) {
+  const clean = hex.replace('#', '').trim();
+  assert.match(clean, /^[0-9a-f]{6}$/i, `Expected 6-digit hex color, got ${hex}`);
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function relativeLuminance(hex) {
+  const [r, g, b] = hexToRgb(hex).map((c) => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(hexA, hexB) {
+  const lumA = relativeLuminance(hexA);
+  const lumB = relativeLuminance(hexB);
+  const lighter = Math.max(lumA, lumB);
+  const darker = Math.min(lumA, lumB);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+test('stylesheet enforces color-scheme: dark and defines shared :focus-visible rules', () => {
+  const css = extractInlineStyle();
+  const { rootBody, tokens } = parseRootTokens(css);
+
+  assert.match(rootBody, /color-scheme\s*:\s*dark\s*;/, ':root must enforce color-scheme: dark');
+  assert.doesNotMatch(rootBody, /color-scheme\s*:\s*[^;]*\blight\b/, ':root must not declare light color-scheme');
+  assert.doesNotMatch(css, /@media\s*\(\s*prefers-color-scheme\s*:\s*light\s*\)/i, 'Dark-only palette should not be overridden by light media queries');
+
+  assert.equal(tokens['--focus-ring'], '#7dd3fc');
+  assert.equal(tokens['--focus-ring-offset'], '#0b0f17');
+
+  assert.match(
+    css,
+    /button:focus-visible,\s*summary:focus-visible,\s*\[tabindex\]:not\(\[tabindex="-1"\]\):focus-visible,\s*a\[href\]:focus-visible\s*\{[^}]*outline\s*:\s*2px\s+solid\s+var\(--focus-ring\)\s*;[^}]*outline-offset\s*:\s*2px\s*;/s,
+    'Shared :focus-visible rule must cover button, summary, focusable tabindex, and links with 2px focus-ring outline',
+  );
+
+  assert.match(
+    css,
+    /\.seg-btn\.active:focus-visible,\s*\.btn-action\.primary:focus-visible\s*\{[^}]*box-shadow\s*:\s*0\s+0\s+0\s+2px\s+var\(--focus-ring-offset\)\s*;/s,
+    'Active primary controls must apply C40 two-color ring with --focus-ring-offset halo',
+  );
+
+  assert.match(
+    css,
+    /\.floor-box\s+\.desk-card:focus-visible,\s*\.panel-flush\s+\.seg-btn:focus-visible\s*\{[^}]*outline-offset\s*:\s*-2px\s*;/s,
+    'Controls inside overflow: hidden containers must use inset outline-offset: -2px',
+  );
+
+  assert.match(
+    css,
+    /\.panel-flush\s+\.seg-btn\.active:focus-visible\s*\{[^}]*box-shadow\s*:\s*inset\s+0\s+0\s+0\s+4px\s+var\(--focus-ring-offset\)\s*;/s,
+    'Active segmented buttons inside .panel-flush must keep an inset dark halo to separate the ring from --primary',
+  );
+
+  assert.match(
+    css,
+    /@media\s*\(\s*forced-colors\s*:\s*active\s*\)\s*\{[\s\S]*outline\s*:\s*2px\s+solid\s+CanvasText\s*;[\s\S]*\}/,
+    'forced-colors: active fallback must preserve a 2px CanvasText outline',
+  );
+});
+
+test('focus-visible tokens achieve >= 3:1 WCAG contrast under light and dark color schemes', () => {
+  const css = extractInlineStyle();
+  const { tokens } = parseRootTokens(css);
+  const focusRing = tokens['--focus-ring'];
+  const focusOffset = tokens['--focus-ring-offset'];
+  const darkSurfaces = ['--background', '--content', '--card', '--secondary', '--accent'];
+
+  for (const emulatedScheme of ['light', 'dark']) {
+    // Because :root locks color-scheme: dark with no prefers-color-scheme: light overrides,
+    // both emulated light and dark browser schemes resolve to the exact same dark surface and focus tokens.
+    for (const surfaceToken of darkSurfaces) {
+      const ratio = contrastRatio(focusRing, tokens[surfaceToken]);
+      assert.ok(
+        ratio >= 3.0,
+        `[${emulatedScheme}] ${focusRing} vs ${surfaceToken} (${tokens[surfaceToken]}) contrast ${ratio.toFixed(2)}:1 must be >= 3:1`,
+      );
+    }
+
+    const offsetVsPrimary = contrastRatio(focusOffset, tokens['--primary']);
+    assert.ok(
+      offsetVsPrimary >= 3.0,
+      `[${emulatedScheme}] --focus-ring-offset (${focusOffset}) vs --primary (${tokens['--primary']}) contrast ${offsetVsPrimary.toFixed(2)}:1 must be >= 3:1`,
+    );
+
+    const ringVsOffset = contrastRatio(focusRing, focusOffset);
+    assert.ok(
+      ringVsOffset >= 3.0,
+      `[${emulatedScheme}] --focus-ring (${focusRing}) vs --focus-ring-offset (${focusOffset}) contrast ${ringVsOffset.toFixed(2)}:1 must be >= 3:1`,
+    );
+  }
+});
+

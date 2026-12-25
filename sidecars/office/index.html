@@ -8,7 +8,7 @@
   <script src="/preload.js"></script>
   <style>
     :root {
-      color-scheme: dark light;
+      color-scheme: dark;
       --background: #0b0f17;
       --content: #111723;
       --card: #151c2a;
@@ -24,6 +24,8 @@
       --success: #22c55e;
       --warning: #f59e0b;
       --error: #ef4444;
+      --focus-ring: #7dd3fc;
+      --focus-ring-offset: #0b0f17;
     }
     *, *::before, *::after { box-sizing: border-box; }
     body {
@@ -44,6 +46,32 @@
       border: none;
       color: inherit;
       padding: 0;
+    }
+    button:focus-visible,
+    summary:focus-visible,
+    [tabindex]:not([tabindex="-1"]):focus-visible,
+    a[href]:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+    .seg-btn.active:focus-visible,
+    .btn-action.primary:focus-visible {
+      box-shadow: 0 0 0 2px var(--focus-ring-offset);
+    }
+    .floor-box .desk-card:focus-visible,
+    .panel-flush .seg-btn:focus-visible {
+      outline-offset: -2px;
+    }
+    .panel-flush .seg-btn.active:focus-visible {
+      box-shadow: inset 0 0 0 4px var(--focus-ring-offset);
+    }
+    @media (forced-colors: active) {
+      button:focus-visible,
+      summary:focus-visible,
+      [tabindex]:not([tabindex="-1"]):focus-visible,
+      a[href]:focus-visible {
+        outline: 2px solid CanvasText;
+      }
     }
     .wrap { max-width: 860px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
     .panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
