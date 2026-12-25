@@ -465,3 +465,373 @@ test('data-agent-id click binding and [data-tip] tooltip work with special chara
   assert.equal(exports.elTooltip.textContent, tipTarget.dataset.tip);
   assert.equal(exports.elTooltip.innerHTML, '');
 });
+
+function createFakeTimers() {
+  let now = 0;
+  let nextId = 1;
+  const tasks = new Map();
+
+  function setTimeoutFn(fn, delay = 0) {
+    const id = nextId++;
+    tasks.set(id, { id, fn, time: now + Math.max(0, Number(delay) || 0) });
+    return id;
+  }
+
+  function clearTimeoutFn(id) {
+    tasks.delete(id);
+  }
+
+  function advance(ms) {
+    const target = now + ms;
+    while (true) {
+      let nextTask = null;
+      for (const task of tasks.values()) {
+        if (task.time <= target && (!nextTask || task.time < nextTask.time || (task.time === nextTask.time && task.id < nextTask.id))) {
+          nextTask = task;
+        }
+      }
+      if (!nextTask) break;
+      tasks.delete(nextTask.id);
+      now = nextTask.time;
+      nextTask.fn();
+    }
+    now = target;
+  }
+
+  return { setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn, advance };
+}
+
+function loadInteractiveRuntime({ fetchImpl, lang = 'en' } = {}) {
+  const scriptMatches = [...HTML_SRC.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  const scriptBody = scriptMatches[0][1];
+  const hook = `
+      globalThis.__testExports = {
+        state,
+        announcementState,
+        announceStatus,
+        pollLiveState,
+        renderAll,
+        renderStudioView,
+        renderMapView,
+        renderFeed,
+        renderQuotaGuardCard,
+        renderContextView,
+        loadDemoMode,
+        setLang,
+        t,
+      };
+    })();
+  `;
+  const instrumented = scriptBody.replace(/\}\)\(\);\s*$/, hook);
+
+  const elements = new Map();
+  const textWrites = new Map();
+  const trackText = (el, id) => {
+    let val = '';
+    textWrites.set(id, []);
+    Object.defineProperty(el, 'textContent', {
+      get: () => val,
+      set: (next) => {
+        val = String(next ?? '');
+        textWrites.get(id).push(val);
+      },
+      enumerable: true,
+      configurable: true,
+    });
+  };
+
+  const getEl = (id) => {
+    if (!elements.has(id)) {
+      const el = createMockElement(id);
+      if (id === 'sr-status-announcer' || id === 'sr-alert-announcer') {
+        trackText(el, id);
+      }
+      elements.set(id, el);
+    }
+    return elements.get(id);
+  };
+
+  const filterButtons = ['all', 'orchestrator', 'swarm', 'cli', 'idle'].map((filter) => {
+    const btn = createMockElement(`filter-${filter}`);
+    btn.dataset.filter = filter;
+    return btn;
+  });
+
+  const document = {
+    documentElement: { lang },
+    body: {
+      children: [],
+      appendChild(node) { this.children.push(node); return node; },
+    },
+    getElementById: getEl,
+    createElement: () => createMockElement(),
+    querySelectorAll: (selector) => (selector === '.filter-tab' ? filterButtons : []),
+    addEventListener: () => {},
+  };
+
+  const timers = createFakeTimers();
+  const context = {
+    document,
+    window: {
+      location: { search: '' },
+      innerWidth: 800,
+      addEventListener: () => {},
+    },
+    navigator: { language: lang === 'tr' ? 'tr-TR' : 'en-US' },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    URLSearchParams,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    fetch: fetchImpl || (async () => ({ ok: false })),
+    console,
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Map,
+    RegExp,
+    isNaN,
+  };
+  context.globalThis = context;
+
+  vm.runInNewContext(instrumented, context);
+  return {
+    exports: context.__testExports,
+    elements,
+    filterButtons,
+    timers,
+    textWrites,
+  };
+}
+
+function makeAgentWithContext(percent) {
+  return {
+    id: 'orch-1',
+    name: 'Argon · Lead',
+    modelBadge: 'Gemini 4',
+    role: 'Orchestrator',
+    provider: 'antigravity',
+    providerLabel: 'Antigravity',
+    category: 'orchestrator',
+    status: 'active',
+    stateKind: 'plan',
+    humanStatus: 'Planning',
+    humanSummary: 'Working',
+    tool: 'read_file',
+    target: 'index.html',
+    thinking: 'Checking',
+    tokens: 50000,
+    elapsedSec: 12,
+    shirtColor: '#8b5cf6',
+    parentId: null,
+    parentName: null,
+    propType: 'board',
+    history: [],
+    contextWindow: {
+      used: Math.round(percent * 10000),
+      limit: 1000000,
+      percent,
+      lastInput: 1000,
+      lastCacheRead: 40000,
+      lastOutput: 500,
+      cacheHitRate: 95,
+      swapCount: 0,
+      totalTurns: 5,
+      timeline: [
+        { step: 1, time: '10:00:00', used: 100000 },
+        { step: 2, time: '10:01:00', used: Math.round(percent * 10000) },
+      ],
+      topSpikes: [],
+    },
+  };
+}
+
+test('index.html pre-mounts visually-hidden polite and assertive live regions', () => {
+  assert.match(HTML_SRC, /\.sr-only\s*\{[^}]*position:\s*absolute[^}]*clip:\s*rect\(0,\s*0,\s*0,\s*0\)/s);
+  assert.match(
+    HTML_SRC,
+    /<div\s+id="sr-status-announcer"\s+class="sr-only"\s+role="status"\s+aria-live="polite"\s+aria-atomic="true"><\/div>/
+  );
+  assert.match(
+    HTML_SRC,
+    /<div\s+id="sr-alert-announcer"\s+class="sr-only"\s+role="alert"\s+aria-live="assertive"\s+aria-atomic="true"><\/div>/
+  );
+});
+
+test('banners and empty states expose semantic status/alert roles with aria-live="off"', () => {
+  const { exports, elements } = loadInteractiveRuntime();
+  exports.state.agents = [];
+  exports.state.feed = [];
+
+  exports.renderStudioView();
+  assert.match(elements.get('studio-view').innerHTML, /role="status"\s+aria-live="off"/);
+
+  exports.renderMapView();
+  assert.match(elements.get('map-view').innerHTML, /role="status"\s+aria-live="off"/);
+
+  exports.renderFeed();
+  assert.match(elements.get('live-feed').innerHTML, /role="status"\s+aria-live="off"/);
+
+  exports.state.quotaGuard = { installed: true, hasStats: false, enabled: true, observeOnly: false, stats: null };
+  const qgHtml = exports.renderQuotaGuardCard(exports.t());
+  assert.match(qgHtml, /role="status"\s+aria-live="off"/);
+
+  exports.renderContextView();
+  assert.match(elements.get('context-view').innerHTML, /role="status"\s+aria-live="off"/);
+
+  exports.state.agents = [makeAgentWithContext(74)];
+  exports.state.selectedId = 'orch-1';
+  exports.renderContextView();
+  assert.match(elements.get('context-view').innerHTML, /role="status"\s+aria-live="off"[^>]*>⚠ High context usage/);
+
+  exports.state.agents = [makeAgentWithContext(88)];
+  exports.renderContextView();
+  assert.match(elements.get('context-view').innerHTML, /role="alert"\s+aria-live="off"[^>]*>⚠ Near context limit/);
+});
+
+test('compaction alerts suppress initial hydration, deduplicate 1.8s polling, bypass polite debounce on critical, and reset below 70%', async () => {
+  let payload = { etag: 'v1', leadOrchId: 'orch-1', agents: [makeAgentWithContext(72)], feed: [] };
+  const { exports, elements, timers, textWrites } = loadInteractiveRuntime({
+    fetchImpl: async () => ({ ok: true, json: async () => payload }),
+  });
+
+  // Wait for initial hydration pollLiveState(true) triggered on script load
+  await new Promise((resolve) => setImmediate(resolve));
+  timers.advance(500);
+  assert.equal(exports.announcementState.hasHydrated, true);
+  assert.equal(exports.announcementState.lastCompactionTier, 'warn');
+  assert.deepEqual(textWrites.get('sr-status-announcer'), [], 'Initial hydration must not announce');
+  assert.deepEqual(textWrites.get('sr-alert-announcer'), [], 'Initial hydration must not announce');
+
+  // Same tier on subsequent 1.8s poll ticks produces zero announcements
+  payload = { etag: 'v2', leadOrchId: 'orch-1', agents: [makeAgentWithContext(78)], feed: [] };
+  await exports.pollLiveState(false);
+  timers.advance(500);
+  assert.deepEqual(textWrites.get('sr-status-announcer'), []);
+  assert.deepEqual(textWrites.get('sr-alert-announcer'), []);
+
+  // Unchanged response produces zero announcements
+  payload = { unchanged: true };
+  await exports.pollLiveState(false);
+  timers.advance(500);
+  assert.deepEqual(textWrites.get('sr-status-announcer'), []);
+  assert.deepEqual(textWrites.get('sr-alert-announcer'), []);
+
+  // Escalate to >=85% while on Studio view (#context-view hidden): assertive alert bypasses 250ms polite debounce
+  exports.state.view = 'studio';
+  payload = { etag: 'v3', leadOrchId: 'orch-1', agents: [makeAgentWithContext(86)], feed: [] };
+  await exports.pollLiveState(false);
+  timers.advance(60);
+  assert.equal(elements.get('sr-alert-announcer').textContent, exports.t().ctxCompactCrit);
+  assert.deepEqual(textWrites.get('sr-alert-announcer'), ['', exports.t().ctxCompactCrit]);
+
+  // Repeated poll at >=85% produces zero duplicate assertive announcements
+  payload = { etag: 'v4', leadOrchId: 'orch-1', agents: [makeAgentWithContext(92)], feed: [] };
+  await exports.pollLiveState(false);
+  timers.advance(500);
+  assert.deepEqual(textWrites.get('sr-alert-announcer'), ['', exports.t().ctxCompactCrit]);
+
+  // Dropping below 70% after /compact resets tracking silently
+  payload = { etag: 'v5', leadOrchId: 'orch-1', agents: [makeAgentWithContext(30)], feed: [] };
+  await exports.pollLiveState(false);
+  timers.advance(500);
+  assert.equal(exports.announcementState.lastCompactionTier, 'normal');
+  assert.deepEqual(textWrites.get('sr-status-announcer'), []);
+
+  // Crossing 70% again from Map view triggers one polite warning announcement
+  exports.state.view = 'map';
+  payload = { etag: 'v6', leadOrchId: 'orch-1', agents: [makeAgentWithContext(71)], feed: [] };
+  await exports.pollLiveState(false);
+  timers.advance(200);
+  assert.equal(elements.get('sr-status-announcer').textContent, '', 'Polite update should still be debounced at 200ms');
+  timers.advance(120);
+  assert.equal(elements.get('sr-status-announcer').textContent, exports.t().ctxCompactWarn);
+});
+
+test('filter clicks debounce rapid polite updates and announce counts or empty states in EN and TR', () => {
+  for (const lang of ['en', 'tr']) {
+    const { exports, elements, filterButtons, timers, textWrites } = loadInteractiveRuntime({ lang });
+    exports.loadDemoMode();
+    const d = exports.t();
+
+    const byFilter = Object.fromEntries(filterButtons.map((b) => [b.dataset.filter, b]));
+
+    // Rapid filter clicking should settle to only the last clicked filter ('idle', which has 0 agents in demo)
+    byFilter.orchestrator.dispatchEvent('click');
+    timers.advance(50);
+    byFilter.swarm.dispatchEvent('click');
+    timers.advance(50);
+    byFilter.idle.dispatchEvent('click');
+    timers.advance(350);
+
+    assert.equal(
+      elements.get('sr-status-announcer').textContent,
+      d.srFilterEmpty(d.fIdle, d.noAgentsFilter)
+    );
+    assert.deepEqual(
+      textWrites.get('sr-status-announcer'),
+      ['', d.srFilterEmpty(d.fIdle, d.noAgentsFilter)],
+      `[${lang}] rapid clicks should only commit final settled filter`
+    );
+
+    // Clicking a populated filter announces matched count
+    byFilter.cli.dispatchEvent('click');
+    timers.advance(350);
+    assert.equal(
+      elements.get('sr-status-announcer').textContent,
+      d.srFilterSummary(d.fCli, 4)
+    );
+  }
+});
+
+test('control buttons announce localized polite confirmations and re-announce repeated refresh clicks', async () => {
+  for (const lang of ['en', 'tr']) {
+    const { exports, elements, timers, textWrites } = loadInteractiveRuntime({ lang });
+    const d = exports.t();
+
+    // Toggle Live -> Demo
+    elements.get('cmd-toggle-source').dispatchEvent('click');
+    timers.advance(350);
+    assert.equal(elements.get('sr-status-announcer').textContent, d.demoActive);
+
+    // Add +6 Swarm Workers
+    elements.get('cmd-swarm').dispatchEvent('click');
+    timers.advance(350);
+    assert.equal(elements.get('sr-status-announcer').textContent, d.srSwarmAdded(6, 7));
+
+    // Close Extra Swarm
+    elements.get('cmd-swarm').dispatchEvent('click');
+    timers.advance(350);
+    assert.equal(elements.get('sr-status-announcer').textContent, d.srSwarmRemoved(1));
+
+    // Scope switch to All and back to Current
+    elements.get('btn-scope-all').dispatchEvent('click');
+    timers.advance(350);
+    assert.equal(elements.get('sr-status-announcer').textContent, d.srScopeAll);
+
+    elements.get('btn-scope-current').dispatchEvent('click');
+    timers.advance(350);
+    assert.equal(elements.get('sr-status-announcer').textContent, d.srScopeCurrent);
+
+    // Repeated identical Refresh Now clicks clear then re-populate text
+    textWrites.get('sr-status-announcer').length = 0;
+    elements.get('cmd-refresh-now').dispatchEvent('click');
+    timers.advance(350);
+    elements.get('cmd-refresh-now').dispatchEvent('click');
+    timers.advance(350);
+    assert.deepEqual(textWrites.get('sr-status-announcer'), ['', d.srRefreshed, '', d.srRefreshed]);
+
+    // Toggle Demo -> Live
+    elements.get('cmd-toggle-source').dispatchEvent('click');
+    await Promise.resolve();
+    timers.advance(350);
+    assert.equal(elements.get('sr-status-announcer').textContent, d.liveConnected);
+  }
+});
+

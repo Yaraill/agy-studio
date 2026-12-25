@@ -239,6 +239,18 @@
       border-color: var(--primary);
     }
     .hidden { display: none !important; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
     @keyframes pulseSoft { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
     @keyframes screenFlicker { 0%, 100% { opacity: 0.95; } 50% { opacity: 0.65; } }
     @keyframes steamRise { 0%, 100% { transform: translateY(0px); opacity: 0.85; } 50% { transform: translateY(-2px); opacity: 0.35; } }
@@ -532,6 +544,9 @@
 
   </div>
 
+  <div id="sr-status-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="sr-alert-announcer" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
+
   <script>
     (function () {
       'use strict';
@@ -652,6 +667,13 @@
           qgTipSwap: 'Heavy uncached token alerts triggered right after Orchestrator model switches.',
           qgTipLoop: (warn, term) => `Repeated failure loop warnings (${warn}) & hard loop stops (${term}).`,
           qgOptionalHint: 'Tip: Pair with antigravity-quota-guard for duplicate-read & swap protection.',
+          srFilterSummary: (label, count) => `Filter: ${label}. ${count} ${count === 1 ? 'agent' : 'agents'} shown.`,
+          srFilterEmpty: (label, emptyMsg) => `Filter: ${label}. ${emptyMsg}`,
+          srScopeCurrent: 'Scope switched to This Chat.',
+          srScopeAll: 'Scope switched to All chats.',
+          srRefreshed: 'Dashboard refreshed.',
+          srSwarmAdded: (added, total) => `Added ${added} swarm workers. ${total} swarm agents active.`,
+          srSwarmRemoved: (total) => `Closed extra swarm workers. ${total} swarm ${total === 1 ? 'agent' : 'agents'} active.`,
         },
         tr: {
           livePill: 'CANLI JSONL',
@@ -768,6 +790,13 @@
           qgTipSwap: 'Orchestrator model değişimi sonrası tetiklenen yüksek cache-miss uyarıları.',
           qgTipLoop: (warn, term) => `Tekrarlayan hata döngüsü uyarıları (${warn}) ve sert frenler (${term}).`,
           qgOptionalHint: 'İpucu: Tekrarlı okuma ve model geçişi koruması için antigravity-quota-guard ile birlikte kullanabilirsin.',
+          srFilterSummary: (label, count) => `Filtre: ${label}. ${count} ajan gösteriliyor.`,
+          srFilterEmpty: (label, emptyMsg) => `Filtre: ${label}. ${emptyMsg}`,
+          srScopeCurrent: 'Kapsam Bu Sohbet olarak değiştirildi.',
+          srScopeAll: 'Kapsam Tümü olarak değiştirildi.',
+          srRefreshed: 'Pano yenilendi.',
+          srSwarmAdded: (added, total) => `${added} swarm çalışanı eklendi. ${total} swarm ajanı aktif.`,
+          srSwarmRemoved: (total) => `Ekstra swarm çalışanları kapatıldı. ${total} swarm ajanı aktif.`,
         },
       };
 
@@ -855,6 +884,113 @@
       const elCmdRefreshNow = $('cmd-refresh-now');
       const elCmdSwarm = $('cmd-swarm');
       const elDemoStatusLabel = $('demo-status-label');
+      const elSrStatusAnnouncer = $('sr-status-announcer');
+      const elSrAlertAnnouncer = $('sr-alert-announcer');
+
+      const POLITE_DEBOUNCE_MS = 250;
+      const ANNOUNCE_CLEAR_DELAY_MS = 50;
+      const scheduleTimer = typeof setTimeout === 'function' ? setTimeout : (fn) => { fn(); return 0; };
+      const cancelTimer = typeof clearTimeout === 'function' ? clearTimeout : () => {};
+
+      const announcementState = {
+        hasHydrated: false,
+        lastCompactionTier: 'normal',
+        lastMode: state.mode,
+        lastScope: state.scope,
+        lastFilterKey: state.filter,
+        lastSwarmState: state.demoSwarmSpawned,
+      };
+      let politeDebounceTimer = 0;
+      let politeCommitTimer = 0;
+      let assertiveCommitTimer = 0;
+
+      function commitLiveRegionText(target, text, isAssertive) {
+        if (!target) return;
+        if (isAssertive) {
+          cancelTimer(assertiveCommitTimer);
+          target.textContent = '';
+          assertiveCommitTimer = scheduleTimer(() => {
+            target.textContent = text;
+          }, ANNOUNCE_CLEAR_DELAY_MS);
+        } else {
+          cancelTimer(politeCommitTimer);
+          target.textContent = '';
+          politeCommitTimer = scheduleTimer(() => {
+            target.textContent = text;
+          }, ANNOUNCE_CLEAR_DELAY_MS);
+        }
+      }
+
+      function announceStatus(message, priority = 'polite') {
+        const text = typeof message === 'string' ? message.trim() : '';
+        if (!text) return;
+        const isAssertive = priority === 'assertive';
+        const target = isAssertive ? elSrAlertAnnouncer : elSrStatusAnnouncer;
+        if (!target) return;
+        if (isAssertive) {
+          commitLiveRegionText(target, text, true);
+          return;
+        }
+        cancelTimer(politeDebounceTimer);
+        cancelTimer(politeCommitTimer);
+        politeDebounceTimer = scheduleTimer(() => {
+          commitLiveRegionText(target, text, false);
+        }, POLITE_DEBOUNCE_MS);
+      }
+
+      function getCompactionTier() {
+        const agent = getContextTargetAgent();
+        if (!agent || !agent.contextWindow || !(agent.contextWindow.used > 0)) return 'normal';
+        const pctNum = Math.min(100, Math.max(0, Number(agent.contextWindow.percent) || 0));
+        if (pctNum >= 85) return 'crit';
+        if (pctNum >= 70) return 'warn';
+        return 'normal';
+      }
+
+      function syncCompactionAnnouncement() {
+        const nextTier = getCompactionTier();
+        if (!announcementState.hasHydrated) {
+          announcementState.lastCompactionTier = nextTier;
+          return;
+        }
+        const prevTier = announcementState.lastCompactionTier;
+        if (nextTier === prevTier) return;
+        announcementState.lastCompactionTier = nextTier;
+        const d = t();
+        if (nextTier === 'crit') {
+          announceStatus(d.ctxCompactCrit, 'assertive');
+        } else if (nextTier === 'warn' && prevTier === 'normal') {
+          announceStatus(d.ctxCompactWarn, 'polite');
+        }
+      }
+
+      function getFilterLabel(filterKey) {
+        const d = t();
+        const map = {
+          all: d.fAll,
+          orchestrator: d.fOrch,
+          swarm: d.fSwarm,
+          cli: d.fCli,
+          idle: d.fIdle,
+        };
+        return map[filterKey] || d.fAll;
+      }
+
+      function announceFilterResult(filterKey) {
+        const d = t();
+        const label = getFilterLabel(filterKey);
+        const visibleAgents = getFilteredAgents();
+        if (visibleAgents.length === 0) {
+          const emptyMsg = state.bottomTab === 'feed' ? d.noEventsFilter : d.noAgentsFilter;
+          announceStatus(d.srFilterEmpty(label, emptyMsg), 'polite');
+          return;
+        }
+        if (state.bottomTab === 'feed' && getVisibleFeedItems().length === 0) {
+          announceStatus(d.srFilterEmpty(label, d.noEventsFilter), 'polite');
+          return;
+        }
+        announceStatus(d.srFilterSummary(label, visibleAgents.length), 'polite');
+      }
 
       function t() { return I18N[state.lang] || I18N.en; }
 
@@ -1157,7 +1293,7 @@
         if (idles.length > 0) floors.push({ code: d.floor1Code, title: d.floor1Title, subtitle: d.floor1Sub, agents: idles, collapsible: true });
 
         if (floors.length === 0) {
-          elStudioView.innerHTML = `<div class="muted" style="text-align:center; padding: 24px 0;">${escapeHtml(d.noAgentsFilter)}</div>`;
+          elStudioView.innerHTML = `<div class="muted" role="status" aria-live="off" style="text-align:center; padding: 24px 0;">${escapeHtml(d.noAgentsFilter)}</div>`;
           return;
         }
 
@@ -1304,7 +1440,7 @@
           `;
         }
 
-        elMapView.innerHTML = (groupsHtml + idleHtml) || `<div class="muted" style="text-align:center; padding:24px 0;">${escapeHtml(d.noAgentsFilter)}</div>`;
+        elMapView.innerHTML = (groupsHtml + idleHtml) || `<div class="muted" role="status" aria-live="off" style="text-align:center; padding:24px 0;">${escapeHtml(d.noAgentsFilter)}</div>`;
         bindAgentClicks(elMapView);
       }
 
@@ -1364,7 +1500,7 @@
         const d = t();
         const items = getVisibleFeedItems();
         if (items.length === 0) {
-          elLiveFeed.innerHTML = `<div class="muted" style="padding:8px 0;">${escapeHtml(d.noEventsFilter)}</div>`;
+          elLiveFeed.innerHTML = `<div class="muted" role="status" aria-live="off" style="padding:8px 0;">${escapeHtml(d.noEventsFilter)}</div>`;
           return;
         }
         elLiveFeed.innerHTML = items.map((item) => {
@@ -1480,7 +1616,7 @@
                 <span class="qg-mode-badge ${modeClass} mono">${escapeHtml(modeWord)}${escapeHtml(profilePart)}</span>
               </div>
               ${budgetLineHtml}
-              <div class="muted" style="font-size: 11.5px;">${escapeHtml(d.qgNoEventsYet)}</div>
+              <div class="muted" role="status" aria-live="off" style="font-size: 11.5px;">${escapeHtml(d.qgNoEventsYet)}</div>
             </div>
           `;
         }
@@ -1563,16 +1699,16 @@
         const qgHtml = renderQuotaGuardCard(d);
         const agent = getContextTargetAgent();
         if (!agent || !agent.contextWindow) {
-          elContextView.innerHTML = `<div class="muted" style="text-align:center; padding:24px 0;">${escapeHtml(d.ctxNoData)}</div>${qgHtml}`;
+          elContextView.innerHTML = `<div class="muted" role="status" aria-live="off" style="text-align:center; padding:24px 0;">${escapeHtml(d.ctxNoData)}</div>${qgHtml}`;
           return;
         }
         const cw = agent.contextWindow;
         const pctNum = Math.min(100, Math.max(0, Number(cw.percent) || 0));
         const barCol = safeCssColor(pctNum >= 85 ? 'var(--error)' : (pctNum >= 70 ? 'var(--warning)' : 'var(--primary)'), 'var(--primary)');
         const warnBanner = pctNum >= 85
-          ? `<div class="sub-box" style="border-color: var(--error); color: var(--error); font-weight: 500; font-size: 12px;">⚠ ${escapeHtml(d.ctxCompactCrit)}</div>`
+          ? `<div class="sub-box" role="alert" aria-live="off" style="border-color: var(--error); color: var(--error); font-weight: 500; font-size: 12px;">⚠ ${escapeHtml(d.ctxCompactCrit)}</div>`
           : (pctNum >= 70
-              ? `<div class="sub-box" style="border-color: var(--warning); color: var(--warning); font-weight: 500; font-size: 12px;">⚠ ${escapeHtml(d.ctxCompactWarn)}</div>`
+              ? `<div class="sub-box" role="status" aria-live="off" style="border-color: var(--warning); color: var(--warning); font-weight: 500; font-size: 12px;">⚠ ${escapeHtml(d.ctxCompactWarn)}</div>`
               : '');
 
         const swapKind = cw.lastSwap?.kind === 'thinking-tier-shift' ? 'thinking-tier-shift' : 'model-swap';
@@ -1673,6 +1809,7 @@
         else renderContextView();
         renderInspector();
         renderFeed();
+        syncCompactionAnnouncement();
       }
 
       async function pollLiveState(force) {
@@ -1705,6 +1842,13 @@
             state.selectedId = state.leadOrchId || (state.agents[0]?.id ?? null);
           }
           renderAll();
+          if (!announcementState.hasHydrated) {
+            announcementState.hasHydrated = true;
+            announcementState.lastMode = state.mode;
+            announcementState.lastScope = state.scope;
+            announcementState.lastFilterKey = state.filter;
+            announcementState.lastSwarmState = state.demoSwarmSpawned;
+          }
         } catch {}
       }
 
@@ -1780,14 +1924,20 @@
         state.scope = 'current';
         state.etag = '';
         state.selectedId = null;
+        announcementState.hasHydrated = true;
+        announcementState.lastScope = 'current';
         renderHeader();
+        announceStatus(t().srScopeCurrent, 'polite');
         if (state.mode === 'live') pollLiveState(true);
       });
       elBtnScopeAll.addEventListener('click', () => {
         if (state.scope === 'all') return;
         state.scope = 'all';
         state.etag = '';
+        announcementState.hasHydrated = true;
+        announcementState.lastScope = 'all';
         renderHeader();
+        announceStatus(t().srScopeAll, 'polite');
         if (state.mode === 'live') pollLiveState(true);
       });
       elBtnStudio.addEventListener('click', () => { state.view = 'studio'; renderAll(); });
@@ -1800,28 +1950,55 @@
       document.querySelectorAll('.filter-tab').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.filter = btn.dataset.filter;
+          announcementState.hasHydrated = true;
+          announcementState.lastFilterKey = state.filter;
           renderAll();
+          announceFilterResult(state.filter);
         });
       });
 
       elCmdToggleSource.addEventListener('click', () => {
-        if (state.mode === 'live') loadDemoMode();
-        else {
+        announcementState.hasHydrated = true;
+        if (state.mode === 'live') {
+          loadDemoMode();
+          announcementState.lastMode = 'demo';
+          announcementState.lastSwarmState = state.demoSwarmSpawned;
+          announceStatus(t().demoActive, 'polite');
+        } else {
           state.mode = 'live';
           state.etag = '';
+          announcementState.lastMode = 'live';
+          renderHeader();
+          announceStatus(t().liveConnected, 'polite');
           pollLiveState(true);
         }
       });
 
-      elCmdRefreshNow.addEventListener('click', () => {
-        if (state.mode === 'live') pollLiveState(true);
-        else renderAll();
+      elCmdRefreshNow.addEventListener('click', async () => {
+        announcementState.hasHydrated = true;
+        if (state.mode === 'live') {
+          await pollLiveState(true);
+          announceStatus(t().srRefreshed, 'polite');
+        } else {
+          renderAll();
+          announceStatus(t().srRefreshed, 'polite');
+        }
       });
 
       elCmdSwarm.addEventListener('click', () => {
         if (state.mode !== 'demo') return;
         state.demoSwarmSpawned = !state.demoSwarmSpawned;
+        announcementState.hasHydrated = true;
+        announcementState.lastSwarmState = state.demoSwarmSpawned;
         loadDemoMode();
+        const swarmCount = state.agents.filter((a) => a.category === 'swarm').length;
+        const d = t();
+        announceStatus(
+          state.demoSwarmSpawned
+            ? d.srSwarmAdded(EXTRA_DEMO_SWARM.length, swarmCount)
+            : d.srSwarmRemoved(swarmCount),
+          'polite'
+        );
       });
 
       // Lightweight viewport-clamped hover/focus tooltip for [data-tip] elements
