@@ -14,7 +14,6 @@
 
 import {
   closeSync,
-  existsSync,
   openSync,
   readFileSync,
   readSync,
@@ -54,6 +53,92 @@ const ACTIVE_WINDOW_MS = 3 * 60 * 1000;
 const RECENT_SESSION_LIMIT = 10;
 const HEAD_BYTES = 32 * 1024;
 const TAIL_BYTES = 256 * 1024;
+const PARSE_CACHE_MAX_ENTRIES = 256;
+const SQLITE_CACHE_MAX_ENTRIES = 32;
+const SNAPSHOT_CACHE_MAX_ENTRIES = 32;
+
+const jsonlParseCache = new Map();
+const jsonParseCache = new Map();
+const opencodeSqliteCache = new Map();
+const snapshotCache = new Map();
+
+function getBoundedCache(map, key) {
+  if (!map.has(key)) return undefined;
+  const val = map.get(key);
+  map.delete(key);
+  map.set(key, val);
+  return val;
+}
+
+function setBoundedCache(map, key, val, maxEntries = PARSE_CACHE_MAX_ENTRIES) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, val);
+}
+
+function safeStat(filePath) {
+  try {
+    return statSync(filePath);
+  } catch {
+    return null;
+  }
+}
+
+function statSignature(st) {
+  return st ? `${st.mtimeMs}:${st.size}` : 'missing';
+}
+
+function recordTrackedPath(tracker, filePath, st) {
+  if (!tracker) return;
+  tracker.set(filePath, statSignature(st));
+}
+
+function isTrackedFingerprintValid(tracked) {
+  for (const [filePath, expectedSig] of tracked) {
+    if (statSignature(safeStat(filePath)) !== expectedSig) return false;
+  }
+  return true;
+}
+
+function readCachedJsonFile(filePath, tracker = null) {
+  const st = safeStat(filePath);
+  recordTrackedPath(tracker, filePath, st);
+  if (!st) {
+    jsonParseCache.delete(filePath);
+    return { exists: false, mtimeMs: 0, data: null };
+  }
+  const cached = getBoundedCache(jsonParseCache, filePath);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    return { exists: true, mtimeMs: cached.mtimeMs, data: cached.data };
+  }
+  let data = null;
+  try {
+    data = JSON.parse(readFileSync(filePath, 'utf-8'));
+  } catch {}
+  setBoundedCache(jsonParseCache, filePath, { mtimeMs: st.mtimeMs, size: st.size, data }, PARSE_CACHE_MAX_ENTRIES);
+  return { exists: true, mtimeMs: st.mtimeMs, data };
+}
+
+export function clearCaches() {
+  jsonlParseCache.clear();
+  jsonParseCache.clear();
+  opencodeSqliteCache.clear();
+  snapshotCache.clear();
+}
+
+export function getCacheStats() {
+  return {
+    jsonlParseCacheSize: jsonlParseCache.size,
+    jsonParseCacheSize: jsonParseCache.size,
+    opencodeSqliteCacheSize: opencodeSqliteCache.size,
+    snapshotCacheSize: snapshotCache.size,
+    parseCacheMaxEntries: PARSE_CACHE_MAX_ENTRIES,
+  };
+}
 
 // Optional built-in node:sqlite (Node 22.5+) for OpenCode v2 opencode.db
 let DatabaseSync = null;
@@ -66,35 +151,48 @@ function L(lang, en, tr) {
   return lang === 'tr' ? tr : en;
 }
 
-function readJsonlSlices(filePath) {
+function readJsonlSlices(filePath, tracker = null) {
   let fd = null;
+  let st = null;
   try {
-    const st = statSync(filePath);
+    st = statSync(filePath);
+    recordTrackedPath(tracker, filePath, st);
     const size = st.size;
-    if (size === 0) return { mtimeMs: st.mtimeMs, lines: [] };
+    if (size === 0) {
+      jsonlParseCache.delete(filePath);
+      return { mtimeMs: st.mtimeMs, lines: [] };
+    }
+
+    const cached = getBoundedCache(jsonlParseCache, filePath);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === size) {
+      return { mtimeMs: cached.mtimeMs, lines: cached.lines };
+    }
 
     fd = openSync(filePath, 'r');
+    let lines;
     if (size <= HEAD_BYTES + TAIL_BYTES) {
       const buf = Buffer.allocUnsafe(size);
       readSync(fd, buf, 0, size, 0);
-      return { mtimeMs: st.mtimeMs, lines: parseJsonLines(buf.toString('utf-8').split('\n')) };
+      lines = parseJsonLines(buf.toString('utf-8').split('\n'));
+    } else {
+      const headBuf = Buffer.allocUnsafe(HEAD_BYTES);
+      readSync(fd, headBuf, 0, HEAD_BYTES, 0);
+      const headLines = headBuf.toString('utf-8').split('\n').slice(0, -1);
+
+      const tailStart = Math.max(HEAD_BYTES, size - TAIL_BYTES);
+      const tailLen = size - tailStart;
+      const tailBuf = Buffer.allocUnsafe(tailLen);
+      readSync(fd, tailBuf, 0, tailLen, tailStart);
+      const tailLines = tailBuf.toString('utf-8').split('\n').slice(1);
+
+      lines = [...parseJsonLines(headLines), ...parseJsonLines(tailLines)];
     }
 
-    const headBuf = Buffer.allocUnsafe(HEAD_BYTES);
-    readSync(fd, headBuf, 0, HEAD_BYTES, 0);
-    const headLines = headBuf.toString('utf-8').split('\n').slice(0, -1);
-
-    const tailStart = Math.max(HEAD_BYTES, size - TAIL_BYTES);
-    const tailLen = size - tailStart;
-    const tailBuf = Buffer.allocUnsafe(tailLen);
-    readSync(fd, tailBuf, 0, tailLen, tailStart);
-    const tailLines = tailBuf.toString('utf-8').split('\n').slice(1);
-
-    return {
-      mtimeMs: st.mtimeMs,
-      lines: [...parseJsonLines(headLines), ...parseJsonLines(tailLines)],
-    };
+    setBoundedCache(jsonlParseCache, filePath, { mtimeMs: st.mtimeMs, size, lines }, PARSE_CACHE_MAX_ENTRIES);
+    return { mtimeMs: st.mtimeMs, lines };
   } catch {
+    if (!st) recordTrackedPath(tracker, filePath, null);
+    jsonlParseCache.delete(filePath);
     return { mtimeMs: 0, lines: [] };
   } finally {
     if (fd !== null) {
@@ -115,9 +213,11 @@ function parseJsonLines(rawLines) {
   return out;
 }
 
-function walkFiles(rootDir, ext, maxDepth = 4) {
+function walkFiles(rootDir, ext, maxDepth = 4, tracker = null) {
   const files = [];
-  if (!existsSync(rootDir)) return files;
+  const rootStat = safeStat(rootDir);
+  recordTrackedPath(tracker, rootDir, rootStat);
+  if (!rootStat || !rootStat.isDirectory()) return files;
   function walk(dir, depth) {
     if (depth > maxDepth) return;
     try {
@@ -126,8 +226,13 @@ function walkFiles(rootDir, ext, maxDepth = 4) {
         const full = join(dir, name);
         try {
           const st = statSync(full);
-          if (st.isDirectory()) walk(full, depth + 1);
-          else if (name.endsWith(ext) && !/auth|cred|token|secret/i.test(name)) {
+          if (st.isDirectory()) {
+            if (depth < maxDepth) {
+              recordTrackedPath(tracker, full, st);
+              walk(full, depth + 1);
+            }
+          } else if (name.endsWith(ext) && !/auth|cred|token|secret/i.test(name)) {
+            recordTrackedPath(tracker, full, st);
             files.push({ full, mtimeMs: st.mtimeMs });
           }
         } catch {}
@@ -450,8 +555,8 @@ function classifySwapKind(fromModel, toModel) {
   return fromFam && toFam && fromFam === toFam ? 'thinking-tier-shift' : 'model-swap';
 }
 
-function parseAntigravityEntry(entry, subagentParentMap, lang) {
-  const { mtimeMs, lines } = readJsonlSlices(entry.logPath);
+function parseAntigravityEntry(entry, subagentParentMap, lang, tracker = null) {
+  const { mtimeMs, lines } = readJsonlSlices(entry.logPath, tracker);
   if (!lines.length) return null;
 
   let selectedModel = null;
@@ -622,8 +727,9 @@ function parseAntigravityEntry(entry, subagentParentMap, lang) {
 
   const swarmMembersPath = join(BRAIN_DIR, entry.id, '.system_generated', 'swarm', 'members.json');
   try {
-    if (existsSync(swarmMembersPath)) {
-      const roster = JSON.parse(readFileSync(swarmMembersPath, 'utf-8'));
+    const swarmFile = readCachedJsonFile(swarmMembersPath, tracker);
+    if (swarmFile.exists && swarmFile.data) {
+      const roster = swarmFile.data;
       for (const [memberName, member] of Object.entries(roster?.members || {})) {
         const cid = member?.conversationId;
         if (typeof cid === 'string' && cid && cid !== entry.id && !subagentParentMap.has(cid)) {
@@ -675,8 +781,10 @@ function parseAntigravityEntry(entry, subagentParentMap, lang) {
   };
 }
 
-function scanAntigravitySessions(nowMs, currentConvId, scope, lang) {
-  if (!existsSync(BRAIN_DIR)) {
+function scanAntigravitySessions(nowMs, currentConvId, scope, lang, tracker = null) {
+  const brainStat = safeStat(BRAIN_DIR);
+  recordTrackedPath(tracker, BRAIN_DIR, brainStat);
+  if (!brainStat || !brainStat.isDirectory()) {
     return { sessions: [], subagentParentMap: new Map(), cliCallerConvId: null, currentSession: null };
   }
 
@@ -685,12 +793,15 @@ function scanAntigravitySessions(nowMs, currentConvId, scope, lang) {
 
   if (scope === 'current' && currentConvId) {
     const curPath = join(BRAIN_DIR, currentConvId, '.system_generated', 'logs', 'transcript.jsonl');
-    if (existsSync(curPath)) {
+    const curStat = safeStat(curPath);
+    recordTrackedPath(tracker, curPath, curStat);
+    if (curStat) {
       try {
         const curParsed = parseAntigravityEntry(
-          { id: currentConvId, logPath: curPath, mtimeMs: statSync(curPath).mtimeMs },
+          { id: currentConvId, logPath: curPath, mtimeMs: curStat.mtimeMs },
           subagentParentMap,
           lang,
+          tracker,
         );
         if (curParsed) {
           parsedSessions.push(curParsed);
@@ -700,12 +811,15 @@ function scanAntigravitySessions(nowMs, currentConvId, scope, lang) {
             .slice(0, 16);
           for (const cid of childIds) {
             const cPath = join(BRAIN_DIR, cid, '.system_generated', 'logs', 'transcript.jsonl');
-            if (!existsSync(cPath)) continue;
+            const cStat = safeStat(cPath);
+            recordTrackedPath(tracker, cPath, cStat);
+            if (!cStat) continue;
             try {
               const cp = parseAntigravityEntry(
-                { id: cid, logPath: cPath, mtimeMs: statSync(cPath).mtimeMs },
+                { id: cid, logPath: cPath, mtimeMs: cStat.mtimeMs },
                 subagentParentMap,
                 lang,
+                tracker,
               );
               if (cp) parsedSessions.push(cp);
             } catch {}
@@ -721,20 +835,20 @@ function scanAntigravitySessions(nowMs, currentConvId, scope, lang) {
   for (const name of readdirSync(BRAIN_DIR)) {
     if (!/^[0-9a-f-]{20,}$/i.test(name)) continue;
     const logPath = join(BRAIN_DIR, name, '.system_generated', 'logs', 'transcript.jsonl');
-    try {
-      if (!existsSync(logPath)) continue;
-      entries.push({ id: name, logPath, mtimeMs: statSync(logPath).mtimeMs });
-    } catch {}
+    const logStat = safeStat(logPath);
+    recordTrackedPath(tracker, logPath, logStat);
+    if (!logStat) continue;
+    entries.push({ id: name, logPath, mtimeMs: logStat.mtimeMs });
   }
 
   entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const picked = entries.slice(0, RECENT_SESSION_LIMIT);
   if (currentConvId && !picked.some((e) => e.id === currentConvId)) {
     const curPath = join(BRAIN_DIR, currentConvId, '.system_generated', 'logs', 'transcript.jsonl');
-    if (existsSync(curPath)) {
-      try {
-        picked.unshift({ id: currentConvId, logPath: curPath, mtimeMs: statSync(curPath).mtimeMs });
-      } catch {}
+    const curStat = safeStat(curPath);
+    recordTrackedPath(tracker, curPath, curStat);
+    if (curStat) {
+      picked.unshift({ id: currentConvId, logPath: curPath, mtimeMs: curStat.mtimeMs });
     }
   }
 
@@ -742,7 +856,7 @@ function scanAntigravitySessions(nowMs, currentConvId, scope, lang) {
   let currentSession = null;
 
   for (const entry of picked) {
-    const parsed = parseAntigravityEntry(entry, subagentParentMap, lang);
+    const parsed = parseAntigravityEntry(entry, subagentParentMap, lang, tracker);
     if (!parsed) continue;
     if (Object.values(parsed.cliUsed).some(Boolean)) cliCallerConvId = parsed.id;
     if (parsed.id === currentConvId) currentSession = parsed;
@@ -753,14 +867,14 @@ function scanAntigravitySessions(nowMs, currentConvId, scope, lang) {
 }
 
 /** OpenAI Codex CLI */
-function scanCodexSessions(nowMs, defaultParentId, timeWindow, lang) {
-  const files = walkFiles(CODEX_SESSIONS_DIR, '.jsonl', 4);
+function scanCodexSessions(nowMs, defaultParentId, timeWindow, lang, tracker = null) {
+  const files = walkFiles(CODEX_SESSIONS_DIR, '.jsonl', 4, tracker);
   const filtered = timeWindow ? files.filter((f) => f.mtimeMs >= timeWindow.minMs && f.mtimeMs <= timeWindow.maxMs) : files;
 
   const agents = [];
   for (const f of filtered.slice(0, timeWindow ? 12 : 2)) {
     if (agents.length >= 2) break;
-    const { mtimeMs, lines } = readJsonlSlices(f.full);
+    const { mtimeMs, lines } = readJsonlSlices(f.full, tracker);
     if (!lines.length) continue;
 
     const fileTail = basename(f.full, '.jsonl').slice(-6);
@@ -840,17 +954,19 @@ function scanCodexSessions(nowMs, defaultParentId, timeWindow, lang) {
 }
 
 /** GitHub Copilot CLI */
-function scanCopilotSessions(nowMs, defaultParentId, timeWindow, lang) {
-  if (!existsSync(COPILOT_SESSIONS_DIR)) return [];
+function scanCopilotSessions(nowMs, defaultParentId, timeWindow, lang, tracker = null) {
+  const copilotStat = safeStat(COPILOT_SESSIONS_DIR);
+  recordTrackedPath(tracker, COPILOT_SESSIONS_DIR, copilotStat);
+  if (!copilotStat || !copilotStat.isDirectory()) return [];
   const sessions = [];
   try {
     for (const dirName of readdirSync(COPILOT_SESSIONS_DIR)) {
       if (dirName.startsWith('.')) continue;
       const evPath = join(COPILOT_SESSIONS_DIR, dirName, 'events.jsonl');
-      try {
-        if (!existsSync(evPath)) continue;
-        sessions.push({ id: dirName, evPath, mtimeMs: statSync(evPath).mtimeMs });
-      } catch {}
+      const evStat = safeStat(evPath);
+      recordTrackedPath(tracker, evPath, evStat);
+      if (!evStat) continue;
+      sessions.push({ id: dirName, evPath, mtimeMs: evStat.mtimeMs });
     }
   } catch {}
 
@@ -860,7 +976,7 @@ function scanCopilotSessions(nowMs, defaultParentId, timeWindow, lang) {
   const agents = [];
   for (const s of filtered.slice(0, timeWindow ? 12 : 2)) {
     if (agents.length >= 2) break;
-    const { mtimeMs, lines } = readJsonlSlices(s.evPath);
+    const { mtimeMs, lines } = readJsonlSlices(s.evPath, tracker);
     if (!lines.length) continue;
 
     let chosenModel = 'Copilot Auto';
@@ -942,14 +1058,14 @@ function scanCopilotSessions(nowMs, defaultParentId, timeWindow, lang) {
 }
 
 /** Claude Code CLI (~/.claude/projects/<encoded-project>/<session>.jsonl) */
-function scanClaudeCodeSessions(nowMs, defaultParentId, timeWindow, lang) {
-  const files = walkFiles(CLAUDE_PROJECTS_DIR, '.jsonl', 3);
+function scanClaudeCodeSessions(nowMs, defaultParentId, timeWindow, lang, tracker = null) {
+  const files = walkFiles(CLAUDE_PROJECTS_DIR, '.jsonl', 3, tracker);
   const filtered = timeWindow ? files.filter((f) => f.mtimeMs >= timeWindow.minMs && f.mtimeMs <= timeWindow.maxMs) : files;
 
   const agents = [];
   for (const f of filtered.slice(0, timeWindow ? 12 : 2)) {
     if (agents.length >= 2) break;
-    const { mtimeMs, lines } = readJsonlSlices(f.full);
+    const { mtimeMs, lines } = readJsonlSlices(f.full, tracker);
     if (!lines.length) continue;
 
     const sid = basename(f.full, '.jsonl').slice(0, 8);
@@ -1028,20 +1144,69 @@ function scanClaudeCodeSessions(nowMs, defaultParentId, timeWindow, lang) {
 }
 
 /** OpenCode CLI (v2 SQLite opencode.db via built-in node:sqlite + v1 JSON fallback) */
-function scanOpenCodeSessions(nowMs, defaultParentId, timeWindow, lang) {
+function scanOpenCodeSessions(nowMs, defaultParentId, timeWindow, lang, tracker = null) {
   const agents = [];
   for (const baseDir of OPENCODE_DIRS) {
-    if (!existsSync(baseDir)) continue;
+    const baseStat = safeStat(baseDir);
+    recordTrackedPath(tracker, baseDir, baseStat);
+    if (!baseStat || !baseStat.isDirectory()) continue;
 
     // v2 SQLite
     const dbPath = join(baseDir, 'opencode.db');
-    if (DatabaseSync && existsSync(dbPath)) {
+    const dbStat = DatabaseSync ? safeStat(dbPath) : null;
+    if (DatabaseSync) recordTrackedPath(tracker, dbPath, dbStat);
+    if (DatabaseSync && dbStat) {
+      const walPath = `${dbPath}-wal`;
+      const walStat = safeStat(walPath);
+      recordTrackedPath(tracker, walPath, walStat);
+      const walMtimeMs = walStat ? walStat.mtimeMs : 0;
+      const walSize = walStat ? walStat.size : -1;
       let db = null;
       try {
-        const dbMtime = statSync(dbPath).mtimeMs;
+        const dbMtime = dbStat.mtimeMs;
         if (!timeWindow || (dbMtime >= timeWindow.minMs && dbMtime <= timeWindow.maxMs)) {
-          db = new DatabaseSync(dbPath, { readOnly: true });
-          const rows = db.prepare('SELECT id, title, time_updated, time_created FROM session ORDER BY time_updated DESC LIMIT 2').all();
+          let rows;
+          const cached = getBoundedCache(opencodeSqliteCache, dbPath);
+          if (
+            cached &&
+            cached.dbMtimeMs === dbStat.mtimeMs &&
+            cached.dbSize === dbStat.size &&
+            cached.walMtimeMs === walMtimeMs &&
+            cached.walSize === walSize
+          ) {
+            rows = cached.rows;
+          } else {
+            db = new DatabaseSync(dbPath, { readOnly: true });
+            const rawRows = db.prepare('SELECT id, title, time_updated, time_created FROM session ORDER BY time_updated DESC LIMIT 2').all();
+            rows = rawRows.map((row) => ({
+              id: row.id,
+              title: row.title,
+              time_updated: row.time_updated,
+              time_created: row.time_created,
+            }));
+            try { db.close(); } catch {}
+            db = null;
+            const postBaseStat = safeStat(baseDir);
+            const postDbStat = safeStat(dbPath);
+            const postWalStat = safeStat(walPath);
+            recordTrackedPath(tracker, baseDir, postBaseStat);
+            recordTrackedPath(tracker, dbPath, postDbStat);
+            recordTrackedPath(tracker, walPath, postWalStat);
+            if (postDbStat) {
+              setBoundedCache(
+                opencodeSqliteCache,
+                dbPath,
+                {
+                  dbMtimeMs: postDbStat.mtimeMs,
+                  dbSize: postDbStat.size,
+                  walMtimeMs: postWalStat ? postWalStat.mtimeMs : 0,
+                  walSize: postWalStat ? postWalStat.size : -1,
+                  rows,
+                },
+                SQLITE_CACHE_MAX_ENTRIES,
+              );
+            }
+          }
           for (const row of rows) {
             const updatedMs = Number(row.time_updated || dbMtime);
             const createdMs = Number(row.time_created || updatedMs);
@@ -1078,14 +1243,18 @@ function scanOpenCodeSessions(nowMs, defaultParentId, timeWindow, lang) {
         try { db?.close(); } catch {}
       }
       if (agents.length > 0) return agents;
+    } else if (DatabaseSync) {
+      opencodeSqliteCache.delete(dbPath);
     }
 
     // v1 JSON fallback
-    const jsonFiles = walkFiles(join(baseDir, 'storage'), '.json', 4);
+    const jsonFiles = walkFiles(join(baseDir, 'storage'), '.json', 4, tracker);
     const filtered = timeWindow ? jsonFiles.filter((f) => f.mtimeMs >= timeWindow.minMs && f.mtimeMs <= timeWindow.maxMs) : jsonFiles;
     for (const f of filtered.slice(0, 2)) {
       try {
-        const obj = JSON.parse(readFileSync(f.full, 'utf-8'));
+        const parsed = readCachedJsonFile(f.full, tracker);
+        if (!parsed.exists || !parsed.data || typeof parsed.data !== 'object') continue;
+        const obj = parsed.data;
         const sid = String(obj.id || basename(f.full, '.json')).slice(0, 8);
         const title = String(obj.title || obj.summary || L(lang, 'OpenCode session', 'OpenCode oturumu')).slice(0, 88);
         const isActive = (nowMs - f.mtimeMs) <= ACTIVE_WINDOW_MS;
@@ -1121,18 +1290,17 @@ function scanOpenCodeSessions(nowMs, defaultParentId, timeWindow, lang) {
 }
 
 /** DeepSeek CLI / Harness */
-function scanDeepSeekSessions(nowMs, defaultParentId, timeWindow, lang) {
+function scanDeepSeekSessions(nowMs, defaultParentId, timeWindow, lang, tracker = null) {
   const allFiles = [];
   for (const dir of DEEPSEEK_DIRS) {
-    if (!existsSync(dir)) continue;
-    allFiles.push(...walkFiles(dir, '.jsonl', 3));
+    allFiles.push(...walkFiles(dir, '.jsonl', 3, tracker));
   }
   allFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const filtered = timeWindow ? allFiles.filter((f) => f.mtimeMs >= timeWindow.minMs && f.mtimeMs <= timeWindow.maxMs) : allFiles;
 
   const agents = [];
   for (const f of filtered.slice(0, 2)) {
-    const { mtimeMs, lines } = readJsonlSlices(f.full);
+    const { mtimeMs, lines } = readJsonlSlices(f.full, tracker);
     if (!lines.length) continue;
 
     const sid = basename(f.full, '.jsonl').slice(-8);
@@ -1197,7 +1365,7 @@ function scanDeepSeekSessions(nowMs, defaultParentId, timeWindow, lang) {
  * Optional, strictly read-only, fail-open reader for sister plugin `antigravity-quota-guard`.
  * Returns `{ installed: false, ... }` with minimal overhead if not present.
  */
-function readQuotaGuardStatus() {
+function readQuotaGuardStatus(tracker = null) {
   const empty = {
     installed: false,
     hasStats: false,
@@ -1213,17 +1381,18 @@ function readQuotaGuardStatus() {
   };
 
   try {
-    const pluginExists = existsSync(QUOTA_GUARD_PLUGIN_JSON);
-    const configExists = existsSync(QUOTA_GUARD_CONFIG_PATH);
-    const statsExists = existsSync(QUOTA_GUARD_STATS_PATH);
+    const pluginFile = readCachedJsonFile(QUOTA_GUARD_PLUGIN_JSON, tracker);
+    const configFile = readCachedJsonFile(QUOTA_GUARD_CONFIG_PATH, tracker);
+    const statsFile = readCachedJsonFile(QUOTA_GUARD_STATS_PATH, tracker);
+    const pluginExists = pluginFile.exists;
+    const configExists = configFile.exists;
+    const statsExists = statsFile.exists;
     if (!pluginExists && !configExists && !statsExists) return empty;
 
     let version = null;
     if (pluginExists) {
-      try {
-        const meta = JSON.parse(readFileSync(QUOTA_GUARD_PLUGIN_JSON, 'utf-8'));
-        if (meta && typeof meta.version === 'string') version = meta.version;
-      } catch {}
+      const meta = pluginFile.data;
+      if (meta && typeof meta.version === 'string') version = meta.version;
     }
 
     // Mirror antigravity-quota-guard v0.4.0 DEFAULT_CONFIG defaults when agy-guard.json is absent.
@@ -1248,64 +1417,60 @@ function readQuotaGuardStatus() {
       typeof val === 'number' && Number.isFinite(val) && val >= 0 ? Math.trunc(val) : fallback;
 
     if (configExists) {
-      try {
-        const raw = JSON.parse(readFileSync(QUOTA_GUARD_CONFIG_PATH, 'utf-8'));
-        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-          if (typeof raw.enabled === 'boolean') cfg.enabled = raw.enabled;
-          if (typeof raw.observeOnly === 'boolean') cfg.observeOnly = raw.observeOnly;
-          if (typeof raw.mode === 'string' && raw.mode.trim()) cfg.mode = raw.mode.trim();
-          cfg.contextWarnTokens = toNonNegIntOrKeep(raw.contextWarnTokens, cfg.contextWarnTokens);
-          cfg.sessionWarnUncachedTokens = toNonNegIntOrKeep(raw.sessionWarnUncachedTokens, cfg.sessionWarnUncachedTokens);
-          cfg.dailyUncachedBudgetTokens = toNonNegIntOrKeep(raw.dailyUncachedBudgetTokens, cfg.dailyUncachedBudgetTokens);
-          cfg.weeklyUncachedBudgetTokens = toNonNegIntOrKeep(raw.weeklyUncachedBudgetTokens, cfg.weeklyUncachedBudgetTokens);
-          cfg.idleColdCacheWarnMinutes = toNonNegIntOrKeep(raw.idleColdCacheWarnMinutes, cfg.idleColdCacheWarnMinutes);
-          if (typeof raw.commandOverwrite === 'boolean') cfg.commandOverwrite = raw.commandOverwrite;
-          cfg.hardLoopLimit = toNonNegIntOrKeep(raw.hardLoopLimit, cfg.hardLoopLimit);
-          if (raw.searchGuard && typeof raw.searchGuard === 'object' && !Array.isArray(raw.searchGuard)) {
-            if (typeof raw.searchGuard.enabled === 'boolean') cfg.searchGuard.enabled = raw.searchGuard.enabled;
-            if (typeof raw.searchGuard.observeOnly === 'boolean') cfg.searchGuard.observeOnly = raw.searchGuard.observeOnly;
-          }
+      const raw = configFile.data;
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        if (typeof raw.enabled === 'boolean') cfg.enabled = raw.enabled;
+        if (typeof raw.observeOnly === 'boolean') cfg.observeOnly = raw.observeOnly;
+        if (typeof raw.mode === 'string' && raw.mode.trim()) cfg.mode = raw.mode.trim();
+        cfg.contextWarnTokens = toNonNegIntOrKeep(raw.contextWarnTokens, cfg.contextWarnTokens);
+        cfg.sessionWarnUncachedTokens = toNonNegIntOrKeep(raw.sessionWarnUncachedTokens, cfg.sessionWarnUncachedTokens);
+        cfg.dailyUncachedBudgetTokens = toNonNegIntOrKeep(raw.dailyUncachedBudgetTokens, cfg.dailyUncachedBudgetTokens);
+        cfg.weeklyUncachedBudgetTokens = toNonNegIntOrKeep(raw.weeklyUncachedBudgetTokens, cfg.weeklyUncachedBudgetTokens);
+        cfg.idleColdCacheWarnMinutes = toNonNegIntOrKeep(raw.idleColdCacheWarnMinutes, cfg.idleColdCacheWarnMinutes);
+        if (typeof raw.commandOverwrite === 'boolean') cfg.commandOverwrite = raw.commandOverwrite;
+        cfg.hardLoopLimit = toNonNegIntOrKeep(raw.hardLoopLimit, cfg.hardLoopLimit);
+        if (raw.searchGuard && typeof raw.searchGuard === 'object' && !Array.isArray(raw.searchGuard)) {
+          if (typeof raw.searchGuard.enabled === 'boolean') cfg.searchGuard.enabled = raw.searchGuard.enabled;
+          if (typeof raw.searchGuard.observeOnly === 'boolean') cfg.searchGuard.observeOnly = raw.searchGuard.observeOnly;
         }
-      } catch {}
+      }
     }
 
     const toInt = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0);
     let stats = null;
     let updatedAt = null;
     if (statsExists) {
-      try {
-        const rawStats = JSON.parse(readFileSync(QUOTA_GUARD_STATS_PATH, 'utf-8'));
-        if (rawStats && typeof rawStats === 'object' && rawStats.totals && typeof rawStats.totals === 'object') {
-          const t = rawStats.totals;
-          stats = {
-            hookInvocations: toInt(t.hookInvocations),
-            observeOnlyEvents: toInt(t.observeOnlyEvents),
-            duplicateReadsBlocked: toInt(t.duplicateReadsBlocked),
-            duplicateReadsObserved: toInt(t.duplicateReadsObserved),
-            duplicateReadOverrides: toInt(t.duplicateReadOverrides),
-            estSavedReadTokens: toInt(t.estSavedReadTokens),
-            estObservedReadTokens: toInt(t.estObservedReadTokens),
-            duplicateSearchesObserved: toInt(t.duplicateSearchesObserved),
-            duplicateSearchesBlocked: toInt(t.duplicateSearchesBlocked),
-            duplicateSearchOverrides: toInt(t.duplicateSearchOverrides),
-            commandOverwritesApplied: toInt(t.commandOverwritesApplied),
-            commandOverwritesObserved: toInt(t.commandOverwritesObserved),
-            swarmGatesPrompted: toInt(t.swarmGatesPrompted),
-            swarmGatesObserved: toInt(t.swarmGatesObserved),
-            contextWarnings: toInt(t.contextWarnings),
-            sessionBudgetWarnings: toInt(t.sessionBudgetWarnings),
-            idleColdCacheWarnings: toInt(t.idleColdCacheWarnings),
-            swapAlerts: toInt(t.swapAlerts),
-            loopWarnings: toInt(t.loopWarnings),
-            loopTerminations: toInt(t.loopTerminations),
-            loopTerminationsObserved: toInt(t.loopTerminationsObserved),
-            telemetryGapEvents: toInt(t.telemetryGapEvents),
-            telemetryGapBytes: toInt(t.telemetryGapBytes),
-          };
-          if (typeof rawStats.lastEventAt === 'string') updatedAt = rawStats.lastEventAt;
-          else if (typeof rawStats.firstEventAt === 'string') updatedAt = rawStats.firstEventAt;
-        }
-      } catch {}
+      const rawStats = statsFile.data;
+      if (rawStats && typeof rawStats === 'object' && rawStats.totals && typeof rawStats.totals === 'object') {
+        const t = rawStats.totals;
+        stats = {
+          hookInvocations: toInt(t.hookInvocations),
+          observeOnlyEvents: toInt(t.observeOnlyEvents),
+          duplicateReadsBlocked: toInt(t.duplicateReadsBlocked),
+          duplicateReadsObserved: toInt(t.duplicateReadsObserved),
+          duplicateReadOverrides: toInt(t.duplicateReadOverrides),
+          estSavedReadTokens: toInt(t.estSavedReadTokens),
+          estObservedReadTokens: toInt(t.estObservedReadTokens),
+          duplicateSearchesObserved: toInt(t.duplicateSearchesObserved),
+          duplicateSearchesBlocked: toInt(t.duplicateSearchesBlocked),
+          duplicateSearchOverrides: toInt(t.duplicateSearchOverrides),
+          commandOverwritesApplied: toInt(t.commandOverwritesApplied),
+          commandOverwritesObserved: toInt(t.commandOverwritesObserved),
+          swarmGatesPrompted: toInt(t.swarmGatesPrompted),
+          swarmGatesObserved: toInt(t.swarmGatesObserved),
+          contextWarnings: toInt(t.contextWarnings),
+          sessionBudgetWarnings: toInt(t.sessionBudgetWarnings),
+          idleColdCacheWarnings: toInt(t.idleColdCacheWarnings),
+          swapAlerts: toInt(t.swapAlerts),
+          loopWarnings: toInt(t.loopWarnings),
+          loopTerminations: toInt(t.loopTerminations),
+          loopTerminationsObserved: toInt(t.loopTerminationsObserved),
+          telemetryGapEvents: toInt(t.telemetryGapEvents),
+          telemetryGapBytes: toInt(t.telemetryGapBytes),
+        };
+        if (typeof rawStats.lastEventAt === 'string') updatedAt = rawStats.lastEventAt;
+        else if (typeof rawStats.firstEventAt === 'string') updatedAt = rawStats.firstEventAt;
+      }
     }
 
     return {
@@ -1337,8 +1502,7 @@ function readQuotaGuardStatus() {
   }
 }
 
-export function buildLiveSnapshot(currentConvId, scope = 'current', lang = 'en') {
-  const nowMs = Date.now();
+function buildLiveSnapshotInternal(currentConvId, scope = 'current', lang = 'en', tracker = null, nowMs = Date.now()) {
   const effectiveLang = lang === 'tr' ? 'tr' : 'en';
   const effectiveScope = scope === 'all' || !currentConvId ? 'all' : 'current';
   const { sessions, subagentParentMap, cliCallerConvId, currentSession } = scanAntigravitySessions(
@@ -1346,6 +1510,7 @@ export function buildLiveSnapshot(currentConvId, scope = 'current', lang = 'en')
     currentConvId,
     effectiveScope,
     effectiveLang,
+    tracker,
   );
 
   const agents = [];
@@ -1444,18 +1609,18 @@ export function buildLiveSnapshot(currentConvId, scope = 'current', lang = 'en')
       return { minMs, maxMs: baseMaxMs, calls };
     };
     const cu = currentSession?.cliUsed || {};
-    if (cu.codex) cliAgents.push(...scanCodexSessions(nowMs, effectiveParentId, makeCliWin('codex'), effectiveLang));
-    if (cu.copilot) cliAgents.push(...scanCopilotSessions(nowMs, effectiveParentId, makeCliWin('copilot'), effectiveLang));
-    if (cu.claudeCode) cliAgents.push(...scanClaudeCodeSessions(nowMs, effectiveParentId, makeCliWin('claudeCode'), effectiveLang));
-    if (cu.opencode) cliAgents.push(...scanOpenCodeSessions(nowMs, effectiveParentId, makeCliWin('opencode'), effectiveLang));
-    if (cu.deepseek) cliAgents.push(...scanDeepSeekSessions(nowMs, effectiveParentId, makeCliWin('deepseek'), effectiveLang));
+    if (cu.codex) cliAgents.push(...scanCodexSessions(nowMs, effectiveParentId, makeCliWin('codex'), effectiveLang, tracker));
+    if (cu.copilot) cliAgents.push(...scanCopilotSessions(nowMs, effectiveParentId, makeCliWin('copilot'), effectiveLang, tracker));
+    if (cu.claudeCode) cliAgents.push(...scanClaudeCodeSessions(nowMs, effectiveParentId, makeCliWin('claudeCode'), effectiveLang, tracker));
+    if (cu.opencode) cliAgents.push(...scanOpenCodeSessions(nowMs, effectiveParentId, makeCliWin('opencode'), effectiveLang, tracker));
+    if (cu.deepseek) cliAgents.push(...scanDeepSeekSessions(nowMs, effectiveParentId, makeCliWin('deepseek'), effectiveLang, tracker));
   } else {
     cliAgents.push(
-      ...scanCodexSessions(nowMs, effectiveParentId, null, effectiveLang),
-      ...scanCopilotSessions(nowMs, effectiveParentId, null, effectiveLang),
-      ...scanClaudeCodeSessions(nowMs, effectiveParentId, null, effectiveLang),
-      ...scanOpenCodeSessions(nowMs, effectiveParentId, null, effectiveLang),
-      ...scanDeepSeekSessions(nowMs, effectiveParentId, null, effectiveLang),
+      ...scanCodexSessions(nowMs, effectiveParentId, null, effectiveLang, tracker),
+      ...scanCopilotSessions(nowMs, effectiveParentId, null, effectiveLang, tracker),
+      ...scanClaudeCodeSessions(nowMs, effectiveParentId, null, effectiveLang, tracker),
+      ...scanOpenCodeSessions(nowMs, effectiveParentId, null, effectiveLang, tracker),
+      ...scanDeepSeekSessions(nowMs, effectiveParentId, null, effectiveLang, tracker),
     );
   }
 
@@ -1477,7 +1642,7 @@ export function buildLiveSnapshot(currentConvId, scope = 'current', lang = 'en')
 
   feed.sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.time.localeCompare(a.time));
 
-  const quotaGuard = readQuotaGuardStatus();
+  const quotaGuard = readQuotaGuardStatus(tracker);
   const qgEtag = quotaGuard.installed || quotaGuard.hasStats
     ? `|qg:${quotaGuard.enabled ? 1 : 0}:${quotaGuard.observeOnly ? 1 : 0}:${quotaGuard.mode || ''}:${quotaGuard.version || ''}:${quotaGuard.thresholds?.idleColdCacheWarnMinutes || 0}:${quotaGuard.thresholds?.dailyUncachedBudgetTokens || 0}:${quotaGuard.thresholds?.weeklyUncachedBudgetTokens || 0}:${quotaGuard.searchGuard?.enabled ? 1 : 0}:${quotaGuard.searchGuard?.observeOnly ? 1 : 0}:${quotaGuard.stats?.hookInvocations || 0}:${quotaGuard.stats?.duplicateSearchesObserved || 0}:${quotaGuard.stats?.duplicateSearchesBlocked || 0}:${quotaGuard.stats?.idleColdCacheWarnings || 0}:${quotaGuard.updatedAt || ''}`
     : '|qg:0';
@@ -1486,32 +1651,76 @@ export function buildLiveSnapshot(currentConvId, scope = 'current', lang = 'en')
     .map((a) => `${a.id}:${Math.floor(a.mtimeMs)}:${a.tokens}:${a.contextWindow?.used || 0}:${a.contextWindow?.swapCount || 0}:${a.contextWindow?.lastSwap?.kind || ''}:${a.stateKind}`)
     .join('|') + qgEtag;
 
+  let activeExpiryMs = Infinity;
+  for (const agent of agents) {
+    if (agent.status === 'active' && !(agent.provider === 'antigravity' && agent.id === currentConvId)) {
+      const expiry = agent.mtimeMs + ACTIVE_WINDOW_MS;
+      if (expiry < activeExpiryMs) activeExpiryMs = expiry;
+    }
+  }
+
   return {
-    timestamp: new Date(nowMs).toISOString(),
-    scope: effectiveScope,
-    lang: effectiveLang,
-    currentConversationId: currentConvId || null,
-    leadOrchId: leadOrchId || (agents[0]?.id ?? null),
-    agents,
-    feed: feed.slice(0, 14),
-    quotaGuard,
-    etag,
+    snapshot: {
+      timestamp: new Date(nowMs).toISOString(),
+      scope: effectiveScope,
+      lang: effectiveLang,
+      currentConversationId: currentConvId || null,
+      leadOrchId: leadOrchId || (agents[0]?.id ?? null),
+      agents,
+      feed: feed.slice(0, 14),
+      quotaGuard,
+      etag,
+    },
+    activeExpiryMs,
   };
+}
+
+export function buildLiveSnapshot(currentConvId, scope = 'current', lang = 'en') {
+  return buildLiveSnapshotInternal(currentConvId, scope, lang, null).snapshot;
 }
 
 const app = new SidecarApp();
 
 app.page('/', () => readFileSync(join(__dirname, 'index.html'), 'utf-8'));
 
-app.api('/api/state', (data) => {
+export function handleStateRequest(data = {}) {
   const convId = data.conversationId || app.config.conversationId || '';
   const scope = data.scope === 'all' ? 'all' : 'current';
   const lang = data.lang === 'tr' ? 'tr' : 'en';
-  const snap = buildLiveSnapshot(convId, scope, lang);
-  if (data.etag && data.etag === snap.etag) {
-    return { unchanged: true, etag: snap.etag };
+  const cacheKey = `${convId}\0${scope}\0${lang}`;
+  const nowMs = Date.now();
+  const cached = getBoundedCache(snapshotCache, cacheKey);
+
+  if (cached && nowMs < cached.activeExpiryMs && isTrackedFingerprintValid(cached.tracked)) {
+    if (data.etag && data.etag === cached.etag) {
+      return { unchanged: true, etag: cached.etag };
+    }
+    return {
+      ...cached.snapshot,
+      timestamp: new Date(nowMs).toISOString(),
+    };
   }
-  return snap;
-}, 'GET');
+
+  const tracker = new Map();
+  const { snapshot, activeExpiryMs } = buildLiveSnapshotInternal(convId, scope, lang, tracker, nowMs);
+  setBoundedCache(
+    snapshotCache,
+    cacheKey,
+    {
+      snapshot,
+      etag: snapshot.etag,
+      tracked: [...tracker.entries()],
+      activeExpiryMs,
+    },
+    SNAPSHOT_CACHE_MAX_ENTRIES,
+  );
+
+  if (data.etag && data.etag === snapshot.etag) {
+    return { unchanged: true, etag: snapshot.etag };
+  }
+  return snapshot;
+}
+
+app.api('/api/state', handleStateRequest, 'GET');
 
 app.run();
