@@ -75,7 +75,13 @@ function createMockElement(id = '') {
   return el;
 }
 
-function loadWebviewRuntime() {
+function loadWebviewRuntime(options = {}) {
+  const {
+    storage = {},
+    prefersReducedMotion = false,
+    throwOnStorage = false,
+    language = 'en-US',
+  } = options;
   const scriptMatches = [...HTML_SRC.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.equal(scriptMatches.length, 1, 'Expected a single inline <script> block in index.html');
   const scriptBody = scriptMatches[0][1];
@@ -94,7 +100,11 @@ function loadWebviewRuntime() {
         renderFeed,
         renderQuotaGuardCard,
         renderContextView,
+        renderHeader,
         renderAll,
+        applyReduceMotion,
+        setReduceMotion,
+        setLang,
         showTooltip,
         elTooltip,
         t,
@@ -111,8 +121,15 @@ function loadWebviewRuntime() {
   };
 
   const docListeners = new Map();
+  const rootAttributes = {};
   const document = {
-    documentElement: { lang: 'en' },
+    documentElement: {
+      lang: 'en',
+      attributes: rootAttributes,
+      setAttribute: (k, v) => { rootAttributes[k] = String(v); },
+      getAttribute: (k) => (k in rootAttributes ? rootAttributes[k] : null),
+      removeAttribute: (k) => { delete rootAttributes[k]; },
+    },
     body: {
       children: [],
       appendChild(node) { this.children.push(node); return node; },
@@ -126,15 +143,31 @@ function loadWebviewRuntime() {
     },
   };
 
+  const storageMap = new Map(Object.entries(storage));
+  const localStorage = {
+    getItem: (k) => {
+      if (throwOnStorage) throw new Error('Storage disabled');
+      return storageMap.has(k) ? storageMap.get(k) : null;
+    },
+    setItem: (k, v) => {
+      if (throwOnStorage) throw new Error('Storage disabled');
+      storageMap.set(k, String(v));
+    },
+  };
+
   const context = {
     document,
     window: {
       location: { search: '' },
       innerWidth: 800,
       addEventListener: () => {},
+      matchMedia: (query) => ({
+        matches: query === '(prefers-reduced-motion: reduce)' ? Boolean(prefersReducedMotion) : false,
+        media: query,
+      }),
     },
-    navigator: { language: 'en-US' },
-    localStorage: { getItem: () => null, setItem: () => {} },
+    navigator: { language },
+    localStorage,
     URLSearchParams,
     setInterval: () => 0,
     clearInterval: () => {},
@@ -155,7 +188,7 @@ function loadWebviewRuntime() {
   context.globalThis = context;
 
   vm.runInNewContext(instrumented, context);
-  return { exports: context.__testExports, elements };
+  return { exports: context.__testExports, elements, document, storageMap };
 }
 
 const CANARY = '<span data-xss-canary="1">x</span>';
@@ -464,4 +497,80 @@ test('data-agent-id click binding and [data-tip] tooltip work with special chara
   exports.showTooltip(tipTarget);
   assert.equal(exports.elTooltip.textContent, tipTarget.dataset.tip);
   assert.equal(exports.elTooltip.innerHTML, '');
+});
+
+test('index.html defines reduced-motion CSS rules and native header motion toggle button', () => {
+  assert.match(HTML_SRC, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  assert.match(HTML_SRC, /:root\[data-reduce-motion="true"\]\s+\.pulse-soft/);
+  assert.match(HTML_SRC, /:root\[data-reduce-motion="true"\]\s+\.screen-live/);
+  assert.match(HTML_SRC, /:root\[data-reduce-motion="true"\]\s+\.steam-live/);
+  assert.match(HTML_SRC, /<button\s+id="btn-motion-toggle"\s+type="button"\s+class="seg-btn"\s+aria-pressed="false">/);
+});
+
+test('reduced-motion initialization falls back to prefers-reduced-motion and respects localStorage', () => {
+  // 1. OS prefers-reduced-motion: reduce with no saved preference
+  const osReduced = loadWebviewRuntime({ prefersReducedMotion: true });
+  assert.equal(osReduced.exports.state.reduceMotion, true);
+  assert.equal(osReduced.document.documentElement.getAttribute('data-reduce-motion'), 'true');
+  assert.equal(osReduced.elements.get('btn-motion-toggle').attributes['aria-pressed'], 'true');
+
+  // 2. OS prefers-reduced-motion: no-preference with no saved preference
+  const osNormal = loadWebviewRuntime({ prefersReducedMotion: false });
+  assert.equal(osNormal.exports.state.reduceMotion, false);
+  assert.equal(osNormal.document.documentElement.getAttribute('data-reduce-motion'), 'false');
+  assert.equal(osNormal.elements.get('btn-motion-toggle').attributes['aria-pressed'], 'false');
+
+  // 3. Saved localStorage preference overrides OS setting in both directions
+  const savedTrue = loadWebviewRuntime({
+    prefersReducedMotion: false,
+    storage: { agy_studio_reduce_motion: 'true' },
+  });
+  assert.equal(savedTrue.exports.state.reduceMotion, true);
+  assert.equal(savedTrue.document.documentElement.getAttribute('data-reduce-motion'), 'true');
+
+  const savedFalse = loadWebviewRuntime({
+    prefersReducedMotion: true,
+    storage: { agy_studio_reduce_motion: 'false' },
+  });
+  assert.equal(savedFalse.exports.state.reduceMotion, false);
+  assert.equal(savedFalse.document.documentElement.getAttribute('data-reduce-motion'), 'false');
+
+  // 4. Restricted localStorage errors are handled safely
+  const restricted = loadWebviewRuntime({ prefersReducedMotion: true, throwOnStorage: true });
+  assert.equal(restricted.exports.state.reduceMotion, true);
+  assert.doesNotThrow(() => restricted.elements.get('btn-motion-toggle').dispatchEvent('click'));
+  assert.equal(restricted.exports.state.reduceMotion, false);
+});
+
+test('motion toggle persists preference and preserves state across EN/TR language switches', () => {
+  const { exports, elements, document, storageMap } = loadWebviewRuntime({ prefersReducedMotion: false });
+  const toggleBtn = elements.get('btn-motion-toggle');
+
+  assert.equal(toggleBtn.textContent, 'Pause Motion');
+  assert.equal(toggleBtn.attributes['aria-pressed'], 'false');
+
+  // Activate toggle -> pauses motion and saves to localStorage
+  toggleBtn.dispatchEvent('click');
+  assert.equal(exports.state.reduceMotion, true);
+  assert.equal(document.documentElement.getAttribute('data-reduce-motion'), 'true');
+  assert.equal(toggleBtn.attributes['aria-pressed'], 'true');
+  assert.equal(storageMap.get('agy_studio_reduce_motion'), 'true');
+  assert.ok(toggleBtn.className.includes('active'));
+
+  // Switch to TR -> updates label without resetting motion preference
+  exports.setLang('tr');
+  assert.equal(toggleBtn.textContent, 'Hareketi Durdur');
+  assert.equal(exports.state.reduceMotion, true);
+  assert.equal(document.documentElement.getAttribute('data-reduce-motion'), 'true');
+  assert.equal(toggleBtn.attributes['aria-pressed'], 'true');
+  assert.equal(storageMap.get('agy_studio_reduce_motion'), 'true');
+
+  // Switch back to EN and toggle off -> resumes motion
+  exports.setLang('en');
+  assert.equal(toggleBtn.textContent, 'Pause Motion');
+  toggleBtn.dispatchEvent('click');
+  assert.equal(exports.state.reduceMotion, false);
+  assert.equal(document.documentElement.getAttribute('data-reduce-motion'), 'false');
+  assert.equal(toggleBtn.attributes['aria-pressed'], 'false');
+  assert.equal(storageMap.get('agy_studio_reduce_motion'), 'false');
 });

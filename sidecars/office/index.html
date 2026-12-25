@@ -245,6 +245,34 @@
     .pulse-soft { animation: pulseSoft 1.8s ease-in-out infinite; }
     .screen-live { animation: screenFlicker 1.4s steps(2, end) infinite; }
     .steam-live { animation: steamRise 1.8s steps(2, end) infinite; }
+    :root[data-reduce-motion="true"] .pulse-soft,
+    :root[data-reduce-motion="true"] .screen-live,
+    :root[data-reduce-motion="true"] .steam-live {
+      animation: none;
+    }
+    :root[data-reduce-motion="true"] .seg-btn,
+    :root[data-reduce-motion="true"] .desk-card,
+    :root[data-reduce-motion="true"] .ctx-pill-btn,
+    :root[data-reduce-motion="true"] .ctx-bar-fill,
+    :root[data-reduce-motion="true"] .ctx-metric-card,
+    :root[data-reduce-motion="true"] .agy-tooltip {
+      transition: none;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      :root:not([data-reduce-motion="false"]) .pulse-soft,
+      :root:not([data-reduce-motion="false"]) .screen-live,
+      :root:not([data-reduce-motion="false"]) .steam-live {
+        animation: none;
+      }
+      :root:not([data-reduce-motion="false"]) .seg-btn,
+      :root:not([data-reduce-motion="false"]) .desk-card,
+      :root:not([data-reduce-motion="false"]) .ctx-pill-btn,
+      :root:not([data-reduce-motion="false"]) .ctx-bar-fill,
+      :root:not([data-reduce-motion="false"]) .ctx-metric-card,
+      :root:not([data-reduce-motion="false"]) .agy-tooltip {
+        transition: none;
+      }
+    }
     .ctx-pill-btn {
       font-size: 11.5px;
       padding: 2px 8px;
@@ -420,6 +448,9 @@
             <button id="btn-lang-en" type="button" class="seg-btn">EN</button>
             <button id="btn-lang-tr" type="button" class="seg-btn">TR</button>
           </div>
+          <div class="seg-group">
+            <button id="btn-motion-toggle" type="button" class="seg-btn" aria-pressed="false">Pause Motion</button>
+          </div>
         </div>
       </div>
 
@@ -544,6 +575,8 @@
           allChats: 'All',
           studio: 'Studio',
           map: 'Map',
+          pauseMotion: 'Pause Motion',
+          motionTip: 'Pause or resume dashboard animations',
           exec: 'Code / Test',
           plan: 'Plan / Review',
           handoff: 'Handed off',
@@ -660,6 +693,8 @@
           allChats: 'Tümü',
           studio: 'Stüdyo',
           map: 'Harita',
+          pauseMotion: 'Hareketi Durdur',
+          motionTip: 'Panel animasyonlarını duraklat veya devam ettir',
           exec: 'Kod / Test',
           plan: 'Plan / İnceleme',
           handoff: 'Devretti',
@@ -771,12 +806,27 @@
         },
       };
 
+      const REDUCE_MOTION_STORAGE_KEY = 'agy_studio_reduce_motion';
+
       function detectInitialLang() {
         try {
           const saved = localStorage.getItem('agy_studio_lang');
           if (saved === 'en' || saved === 'tr') return saved;
         } catch {}
         return (navigator.language || '').toLowerCase().startsWith('tr') ? 'tr' : 'en';
+      }
+
+      function detectInitialReduceMotion() {
+        try {
+          const saved = localStorage.getItem(REDUCE_MOTION_STORAGE_KEY);
+          if (saved === 'true') return true;
+          if (saved === 'false') return false;
+        } catch {}
+        try {
+          return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        } catch {
+          return false;
+        }
       }
 
       const DEMO_AGENTS = [
@@ -801,6 +851,7 @@
         mode: 'live',
         scope: 'current',
         lang: detectInitialLang(),
+        reduceMotion: detectInitialReduceMotion(),
         view: 'studio',
         filter: 'all',
         bottomTab: 'selected',
@@ -824,6 +875,7 @@
       const elBtnContext = $('btn-view-context');
       const elBtnLangEn = $('btn-lang-en');
       const elBtnLangTr = $('btn-lang-tr');
+      const elBtnMotionToggle = $('btn-motion-toggle');
       const elCountExec = $('count-exec');
       const elCountPlan = $('count-plan');
       const elCountHandoff = $('count-handoff');
@@ -857,6 +909,20 @@
       const elDemoStatusLabel = $('demo-status-label');
 
       function t() { return I18N[state.lang] || I18N.en; }
+
+      function applyReduceMotion(enabled) {
+        const isReduced = Boolean(enabled);
+        if (document.documentElement && typeof document.documentElement.setAttribute === 'function') {
+          document.documentElement.setAttribute('data-reduce-motion', isReduced ? 'true' : 'false');
+        }
+        if (elBtnMotionToggle) {
+          const d = t();
+          elBtnMotionToggle.textContent = d.pauseMotion;
+          elBtnMotionToggle.dataset.tip = d.motionTip;
+          elBtnMotionToggle.setAttribute('aria-pressed', isReduced ? 'true' : 'false');
+          elBtnMotionToggle.className = `seg-btn ${isReduced ? 'active' : ''}`;
+        }
+      }
 
       function escapeHtml(value) {
         return String(value ?? '')
@@ -1061,6 +1127,7 @@
         elBtnContext.className = `seg-btn ${state.view === 'context' ? 'active' : ''}`;
         elBtnLangEn.className = `seg-btn ${state.lang === 'en' ? 'active' : ''}`;
         elBtnLangTr.className = `seg-btn ${state.lang === 'tr' ? 'active' : ''}`;
+        applyReduceMotion(state.reduceMotion);
 
         elStudioView.classList.toggle('hidden', state.view !== 'studio');
         elMapView.classList.toggle('hidden', state.view !== 'map');
@@ -1772,8 +1839,15 @@
         if (state.mode === 'live') pollLiveState(true);
       }
 
+      function setReduceMotion(next) {
+        state.reduceMotion = Boolean(next);
+        try { localStorage.setItem(REDUCE_MOTION_STORAGE_KEY, state.reduceMotion ? 'true' : 'false'); } catch {}
+        applyReduceMotion(state.reduceMotion);
+      }
+
       elBtnLangEn.addEventListener('click', () => setLang('en'));
       elBtnLangTr.addEventListener('click', () => setLang('tr'));
+      elBtnMotionToggle.addEventListener('click', () => setReduceMotion(!state.reduceMotion));
 
       elBtnScopeCurrent.addEventListener('click', () => {
         if (state.scope === 'current') return;
@@ -1874,6 +1948,7 @@
       document.addEventListener('focusout', () => hideTooltip());
       window.addEventListener('scroll', hideTooltip, true);
 
+      applyReduceMotion(state.reduceMotion);
       setInterval(() => pollLiveState(false), 1800);
       pollLiveState(true);
     })();
