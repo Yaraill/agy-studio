@@ -465,3 +465,167 @@ test('data-agent-id click binding and [data-tip] tooltip work with special chara
   assert.equal(exports.elTooltip.textContent, tipTarget.dataset.tip);
   assert.equal(exports.elTooltip.innerHTML, '');
 });
+
+function extractStyleBlock(html) {
+  const match = html.match(/<style>([\s\S]*?)<\/style>/);
+  assert.ok(match, 'Expected a <style> block in index.html');
+  return match[1];
+}
+
+function parseRootTokens(css) {
+  const rootMatch = css.match(/:root\s*\{([\s\S]*?)\}/);
+  assert.ok(rootMatch, 'Expected a :root block in index.html stylesheet');
+  const tokens = {};
+  for (const [, name, value] of rootMatch[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+    tokens[name] = value.trim();
+  }
+  return tokens;
+}
+
+function parseCssRuleBlock(css, selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([\\s\\S]*?)\\}`, 'm');
+  const match = css.match(re);
+  assert.ok(match, `Expected CSS rule block for selector "${selector}"`);
+  return match[1];
+}
+
+function hexToRgb(hex) {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  assert.ok(match, `Expected 6-digit hex color, received "${hex}"`);
+  const value = parseInt(match[1], 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+}
+
+function relativeLuminance(hex) {
+  const [r, g, b] = hexToRgb(hex).map((channel) => {
+    const srgb = channel / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(hexA, hexB) {
+  const l1 = relativeLuminance(hexA);
+  const l2 = relativeLuminance(hexB);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+test('WCAG 2.2 AA contrast ratios hold for all semantic border, track, and text tokens', () => {
+  const css = extractStyleBlock(HTML_SRC);
+  const tokens = parseRootTokens(css);
+
+  const surfaces = ['--background', '--content', '--card', '--secondary'];
+  for (const surface of surfaces) {
+    assert.ok(tokens[surface], `Missing surface token ${surface}`);
+  }
+
+  const nonTextTokens = [
+    '--border-interactive',
+    '--border-interactive-hover',
+    '--track-border',
+  ];
+  for (const token of nonTextTokens) {
+    assert.ok(tokens[token], `Missing non-text contrast token ${token}`);
+    for (const surface of surfaces) {
+      const ratio = contrastRatio(tokens[token], tokens[surface]);
+      assert.ok(
+        ratio >= 3.0,
+        `${token} (${tokens[token]}) on ${surface} (${tokens[surface]}) has contrast ${ratio.toFixed(2)}:1 (< 3.0:1 WCAG SC 1.4.11)`
+      );
+    }
+  }
+
+  for (const surface of surfaces) {
+    const resting = contrastRatio(tokens['--border-interactive'], tokens[surface]);
+    const hover = contrastRatio(tokens['--border-interactive-hover'], tokens[surface]);
+    assert.ok(
+      hover > resting,
+      `--border-interactive-hover (${hover.toFixed(2)}:1) must exceed --border-interactive (${resting.toFixed(2)}:1) on ${surface}`
+    );
+  }
+
+  const textTokens = [
+    '--foreground',
+    '--secondary-foreground',
+    '--muted-foreground',
+    '--muted-subtle',
+  ];
+  for (const token of textTokens) {
+    assert.ok(tokens[token], `Missing text contrast token ${token}`);
+    for (const surface of surfaces) {
+      const ratio = contrastRatio(tokens[token], tokens[surface]);
+      assert.ok(
+        ratio >= 4.5,
+        `${token} (${tokens[token]}) on ${surface} (${tokens[surface]}) has contrast ${ratio.toFixed(2)}:1 (< 4.5:1 WCAG SC 1.4.3)`
+      );
+    }
+  }
+});
+
+test('interactive controls use semantic contrast tokens and avoid alpha dimming', () => {
+  const css = extractStyleBlock(HTML_SRC);
+
+  const interactiveBorderSelectors = [
+    '.seg-group',
+    '.desk-card',
+    '.feed-item',
+    '.btn-action',
+    '.ctx-pill-btn',
+    '.ctx-metric-card[data-tip]',
+    '.tip-icon',
+    '.qg-mode-badge.disabled',
+  ];
+  for (const selector of interactiveBorderSelectors) {
+    const body = parseCssRuleBlock(css, selector);
+    assert.match(
+      body,
+      /border(?:-color)?\s*:\s*[^;]*var\(--border-interactive\)/,
+      `${selector} must use var(--border-interactive)`
+    );
+  }
+
+  assert.match(
+    parseCssRuleBlock(css, '.desk-card:hover'),
+    /border-color\s*:\s*var\(--border-interactive-hover\)/,
+    '.desk-card:hover must use var(--border-interactive-hover)'
+  );
+
+  assert.match(
+    parseCssRuleBlock(css, '.ctx-bar-track'),
+    /border\s*:\s*1px\s+solid\s+var\(--track-border\)/,
+    '.ctx-bar-track must have a 1px solid var(--track-border) outline'
+  );
+
+  assert.match(
+    parseCssRuleBlock(css, '.qg-mode-badge.disabled'),
+    /color\s*:\s*var\(--muted-subtle\)/,
+    '.qg-mode-badge.disabled must use var(--muted-subtle)'
+  );
+
+  assert.match(
+    parseCssRuleBlock(css, '.qg-hint-line'),
+    /color\s*:\s*var\(--muted-subtle\)/,
+    '.qg-hint-line must use var(--muted-subtle)'
+  );
+
+  for (const selector of ['.tip-icon', '.qg-mode-badge.disabled', '.qg-hint-line']) {
+    const body = parseCssRuleBlock(css, selector);
+    const opacityMatch = body.match(/opacity\s*:\s*([0-9.]+)/);
+    if (opacityMatch) {
+      assert.ok(
+        Number(opacityMatch[1]) >= 1,
+        `${selector} must not dim contrast with opacity < 1 (found opacity: ${opacityMatch[1]})`
+      );
+    }
+  }
+
+  assert.match(
+    HTML_SRC,
+    /elCtxPill\.style\.borderColor\s*=\s*pct\s*>=\s*70\s*\?\s*col\s*:\s*'var\(--border-interactive\)'/,
+    '#ctx-pill default borderColor must use var(--border-interactive)'
+  );
+});
+
