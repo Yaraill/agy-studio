@@ -27,6 +27,7 @@ let tempRoot;
 let tempHome;
 let brainDir;
 let originalHome;
+let originalUserProfile;
 let mainMod;
 let stateHandler;
 let mockApp;
@@ -45,6 +46,7 @@ function writeTranscript(baseDir, marker) {
 
 before(async () => {
   originalHome = process.env.HOME;
+  originalUserProfile = process.env.USERPROFILE;
   tempRoot = mkdtempSync(join(tmpdir(), 'agy-studio-test-'));
   tempHome = join(tempRoot, 'home');
   brainDir = join(tempHome, '.gemini', 'antigravity', 'brain');
@@ -128,6 +130,7 @@ before(async () => {
   register(`data:text/javascript,${encodeURIComponent(loaderSource)}`);
 
   process.env.HOME = tempHome;
+  process.env.USERPROFILE = tempHome;
   mainMod = await import('./main.mjs');
   mockApp = globalThis.__mockSidecarApp;
   assert.ok(mockApp, 'Expected SidecarApp mock to be instantiated');
@@ -140,6 +143,11 @@ after(() => {
     delete process.env.HOME;
   } else {
     process.env.HOME = originalHome;
+  }
+  if (originalUserProfile === undefined) {
+    delete process.env.USERPROFILE;
+  } else {
+    process.env.USERPROFILE = originalUserProfile;
   }
   if (tempRoot) {
     rmSync(tempRoot, { recursive: true, force: true });
