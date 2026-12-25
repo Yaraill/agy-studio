@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>AGY Studio</title>
   <script src="/preload.js"></script>
   <style>
@@ -857,6 +858,33 @@
 
       function t() { return I18N[state.lang] || I18N.en; }
 
+      function escapeHtml(value) {
+        return String(value ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      const SAFE_CSS_VARS = new Set([
+        'var(--primary)',
+        'var(--success)',
+        'var(--warning)',
+        'var(--error)',
+        'var(--foreground)',
+        'var(--muted-foreground)',
+        'var(--card-border)',
+      ]);
+
+      function safeCssColor(value, fallback = '#38bdf8') {
+        if (typeof value !== 'string') return fallback;
+        const trimmed = value.trim();
+        if (SAFE_CSS_VARS.has(trimmed)) return trimmed;
+        if (/^#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?$/.test(trimmed)) return trimmed;
+        return fallback;
+      }
+
       function fmtTokens(n) {
         if (!n || n <= 0) return '—';
         return n >= 1000 ? (n / 1000).toFixed(1) + 'k tok' : n + ' tok';
@@ -893,19 +921,25 @@
       }
 
       function buildPixelWorkstationSVG(agent, isLeadOrch) {
-        const shirt = agent.shirtColor || '#38bdf8';
+        const shirt = safeCssColor(agent.shirtColor, '#38bdf8');
         const isIdle = agent.status === 'idle';
-        const hair = agent.provider === 'codex' ? '#047857'
-          : agent.provider === 'copilot' ? '#5b21b6'
-          : agent.provider === 'claude-code' ? '#c2410c'
-          : agent.provider === 'opencode' ? '#be185d'
-          : agent.provider === 'deepseek' ? '#1d4ed8'
-          : '#334155';
+        const hair = safeCssColor(
+          agent.provider === 'codex' ? '#047857'
+            : agent.provider === 'copilot' ? '#5b21b6'
+            : agent.provider === 'claude-code' ? '#c2410c'
+            : agent.provider === 'opencode' ? '#be185d'
+            : agent.provider === 'deepseek' ? '#1d4ed8'
+            : '#334155',
+          '#334155'
+        );
 
-        const screenColor = isIdle ? '#475569'
-          : agent.stateKind === 'exec' ? '#22c55e'
-          : agent.stateKind === 'handoff' ? '#f59e0b'
-          : '#38bdf8';
+        const screenColor = safeCssColor(
+          isIdle ? '#475569'
+            : agent.stateKind === 'exec' ? '#22c55e'
+            : agent.stateKind === 'handoff' ? '#f59e0b'
+            : '#38bdf8',
+          '#38bdf8'
+        );
 
         let headAccessory = '';
         if (isLeadOrch) {
@@ -1085,23 +1119,23 @@
         const d = t();
         const isSel = state.selectedId === agent.id;
         const isLeadOrch = state.leadOrchId === agent.id;
-        const dotColor = stateDotVar(agent.stateKind);
+        const dotColor = safeCssColor(stateDotVar(agent.stateKind), 'var(--muted-foreground)');
         const ownerTag = agent.parentName ? d.assignedBy(agent.parentName) : (isLeadOrch ? d.activeLead : agent.role);
 
         return `
-          <button type="button" data-agent-id="${agent.id}" class="desk-card ${isSel ? 'selected' : ''}">
+          <button type="button" data-agent-id="${escapeHtml(agent.id)}" class="desk-card ${isSel ? 'selected' : ''}">
             ${buildPixelWorkstationSVG(agent, isLeadOrch)}
             <div class="desk-body">
               <div class="row-between" style="flex-wrap:nowrap;">
-                <span class="truncate" style="font-weight:600; font-size:12px;">${agent.name}</span>
+                <span class="truncate" style="font-weight:600; font-size:12px;">${escapeHtml(agent.name)}</span>
                 <span class="status-pill">
-                  <span class="dot" style="width:6px; height:6px; background:${dotColor};"></span>${agent.humanStatus}
+                  <span class="dot" style="width:6px; height:6px; background:${dotColor};"></span>${escapeHtml(agent.humanStatus)}
                 </span>
               </div>
-              <div class="truncate" style="font-size:12px;">${agent.humanSummary}</div>
+              <div class="truncate" style="font-size:12px;">${escapeHtml(agent.humanSummary)}</div>
               <div class="row-between mono muted" style="font-size:11px; flex-wrap:nowrap;">
-                <span class="truncate">${agent.modelBadge}</span>
-                <span style="flex-shrink:0;">${ownerTag}</span>
+                <span class="truncate">${escapeHtml(agent.modelBadge)}</span>
+                <span style="flex-shrink:0;">${escapeHtml(ownerTag)}</span>
               </div>
             </div>
           </button>
@@ -1123,7 +1157,7 @@
         if (idles.length > 0) floors.push({ code: d.floor1Code, title: d.floor1Title, subtitle: d.floor1Sub, agents: idles, collapsible: true });
 
         if (floors.length === 0) {
-          elStudioView.innerHTML = `<div class="muted" style="text-align:center; padding: 24px 0;">${d.noAgentsFilter}</div>`;
+          elStudioView.innerHTML = `<div class="muted" style="text-align:center; padding: 24px 0;">${escapeHtml(d.noAgentsFilter)}</div>`;
           return;
         }
 
@@ -1136,10 +1170,10 @@
           if (hasOverflow) {
             if (!state.showAllSwarmInStudio) {
               const compactPills = hiddenAgents.map((a) => `
-                <button type="button" data-agent-id="${a.id}" class="desk-btn status-pill" style="padding:3px 8px;">
-                  <span class="dot" style="width:6px; height:6px; background:${stateDotVar(a.stateKind)};"></span>
-                  <span>${a.name}</span>
-                  <span class="muted">· ${a.humanStatus}</span>
+                <button type="button" data-agent-id="${escapeHtml(a.id)}" class="desk-btn status-pill" style="padding:3px 8px;">
+                  <span class="dot" style="width:6px; height:6px; background:${safeCssColor(stateDotVar(a.stateKind), 'var(--muted-foreground)')};"></span>
+                  <span>${escapeHtml(a.name)}</span>
+                  <span class="muted">· ${escapeHtml(a.humanStatus)}</span>
                 </button>
               `).join('');
 
@@ -1147,8 +1181,8 @@
                 <div style="padding: 0 10px 10px;">
                   <div class="divider-top" style="display:flex; flex-direction:column; gap:6px;">
                     <div class="row-between" style="font-size:12px;">
-                      <span class="muted">${d.moreCompact(hiddenAgents.length)}</span>
-                      <button type="button" class="btn-toggle-swarm-expand" style="color:var(--primary); font-weight:500;">${d.expandDesks}</button>
+                      <span class="muted">${escapeHtml(d.moreCompact(hiddenAgents.length))}</span>
+                      <button type="button" class="btn-toggle-swarm-expand" style="color:var(--primary); font-weight:500;">${escapeHtml(d.expandDesks)}</button>
                     </div>
                     <div style="display:flex; flex-wrap:wrap; gap:6px;">${compactPills}</div>
                   </div>
@@ -1157,7 +1191,7 @@
             } else {
               overflowHtml = `
                 <div style="padding: 0 10px 10px; text-align:right;">
-                  <button type="button" class="btn-toggle-swarm-expand" style="color:var(--primary); font-weight:500;">${d.collapseDesks}</button>
+                  <button type="button" class="btn-toggle-swarm-expand" style="color:var(--primary); font-weight:500;">${escapeHtml(d.collapseDesks)}</button>
                 </div>
               `;
             }
@@ -1167,10 +1201,10 @@
             <div class="floor-box">
               <div class="floor-head">
                 <div class="row-center">
-                  <span class="floor-code mono">${fl.code}</span>
-                  <span style="font-weight:600;">${fl.title}</span>
+                  <span class="floor-code mono">${escapeHtml(fl.code)}</span>
+                  <span style="font-weight:600;">${escapeHtml(fl.title)}</span>
                 </div>
-                <span class="muted">${fl.subtitle}</span>
+                <span class="muted">${escapeHtml(fl.subtitle)}</span>
               </div>
               <div class="desks-grid">
                 ${deskAgents.map(renderWorkstationButton).join('')}
@@ -1201,21 +1235,21 @@
 
           const isOrchSel = state.selectedId === orch.id;
           const isLead = state.leadOrchId === orch.id;
-          const orchDot = stateDotVar(orch.stateKind);
+          const orchDot = safeCssColor(stateDotVar(orch.stateKind), 'var(--muted-foreground)');
 
           const childrenCards = children.map((ch) => {
             const isSel = state.selectedId === ch.id;
-            const cDot = stateDotVar(ch.stateKind);
+            const cDot = safeCssColor(stateDotVar(ch.stateKind), 'var(--muted-foreground)');
             return `
-              <button type="button" data-agent-id="${ch.id}" class="desk-card ${isSel ? 'selected' : ''}" style="flex-direction:column; align-items:stretch; gap:4px;">
+              <button type="button" data-agent-id="${escapeHtml(ch.id)}" class="desk-card ${isSel ? 'selected' : ''}" style="flex-direction:column; align-items:stretch; gap:4px;">
                 <div class="row-between">
-                  <span class="truncate" style="font-weight:600;">${ch.name}</span>
-                  <span class="status-pill"><span class="dot" style="width:6px; height:6px; background:${cDot};"></span>${ch.humanStatus}</span>
+                  <span class="truncate" style="font-weight:600;">${escapeHtml(ch.name)}</span>
+                  <span class="status-pill"><span class="dot" style="width:6px; height:6px; background:${cDot};"></span>${escapeHtml(ch.humanStatus)}</span>
                 </div>
-                <div class="truncate">${ch.humanSummary}</div>
+                <div class="truncate">${escapeHtml(ch.humanSummary)}</div>
                 <div class="row-between mono muted divider-top" style="font-size:11px;">
-                  <span class="truncate">${ch.tool} → ${ch.target}</span>
-                  <span>${fmtTokens(ch.tokens)}</span>
+                  <span class="truncate">${escapeHtml(ch.tool)} → ${escapeHtml(ch.target)}</span>
+                  <span>${escapeHtml(fmtTokens(ch.tokens))}</span>
                 </div>
               </button>
             `;
@@ -1223,24 +1257,24 @@
 
           return `
             <div class="sub-box" style="gap:10px;">
-              <button type="button" data-agent-id="${orch.id}" class="desk-card ${isOrchSel ? 'selected' : ''}" style="justify-content:space-between;">
+              <button type="button" data-agent-id="${escapeHtml(orch.id)}" class="desk-card ${isOrchSel ? 'selected' : ''}" style="justify-content:space-between;">
                 <div style="min-width:0; display:flex; flex-direction:column; gap:3px;">
                   <div class="row-center">
                     <span class="dot" style="background:${orchDot};"></span>
-                    <span class="title">${orch.name}</span>
-                    <span class="badge">${isLead ? d.activeLead : orch.role}</span>
+                    <span class="title">${escapeHtml(orch.name)}</span>
+                    <span class="badge">${escapeHtml(isLead ? d.activeLead : orch.role)}</span>
                   </div>
-                  <div>${orch.humanSummary}</div>
-                  <div class="mono muted" style="font-size:11.5px;">${orch.handoffNote || ''}</div>
+                  <div>${escapeHtml(orch.humanSummary)}</div>
+                  <div class="mono muted" style="font-size:11.5px;">${escapeHtml(orch.handoffNote || '')}</div>
                 </div>
                 <div style="text-align:right; flex-shrink:0;">
-                  <div class="status-pill">${orch.humanStatus}</div>
-                  <div class="mono muted" style="margin-top:4px; font-size:11.5px;">${fmtTokens(orch.tokens)}</div>
+                  <div class="status-pill">${escapeHtml(orch.humanStatus)}</div>
+                  <div class="mono muted" style="margin-top:4px; font-size:11.5px;">${escapeHtml(fmtTokens(orch.tokens))}</div>
                 </div>
               </button>
               ${children.length > 0 ? `
                 <div class="branch-box">
-                  <div class="muted" style="font-size:12px;">${d.mapChildren(children.length)}</div>
+                  <div class="muted" style="font-size:12px;">${escapeHtml(d.mapChildren(children.length))}</div>
                   <div class="desks-grid" style="padding:0;">${childrenCards}</div>
                 </div>
               ` : ''}
@@ -1254,15 +1288,15 @@
         if (unassigned.length > 0) {
           idleHtml = `
             <div class="sub-box" style="gap:8px;">
-              <div class="muted" style="font-weight:600;">${d.mapOther(unassigned.length)}</div>
+              <div class="muted" style="font-weight:600;">${escapeHtml(d.mapOther(unassigned.length))}</div>
               <div class="desks-grid" style="padding:0;">
                 ${unassigned.map((u) => `
-                  <button type="button" data-agent-id="${u.id}" class="desk-card ${state.selectedId === u.id ? 'selected' : ''}" style="flex-direction:column; align-items:stretch; gap:4px;">
+                  <button type="button" data-agent-id="${escapeHtml(u.id)}" class="desk-card ${state.selectedId === u.id ? 'selected' : ''}" style="flex-direction:column; align-items:stretch; gap:4px;">
                     <div class="row-between">
-                      <span class="truncate" style="font-weight:600;">${u.name}</span>
-                      <span class="muted">${u.humanStatus}</span>
+                      <span class="truncate" style="font-weight:600;">${escapeHtml(u.name)}</span>
+                      <span class="muted">${escapeHtml(u.humanStatus)}</span>
                     </div>
-                    <div class="muted truncate">${u.humanSummary}</div>
+                    <div class="muted truncate">${escapeHtml(u.humanSummary)}</div>
                   </button>
                 `).join('')}
               </div>
@@ -1270,7 +1304,7 @@
           `;
         }
 
-        elMapView.innerHTML = (groupsHtml + idleHtml) || `<div class="muted" style="text-align:center; padding:24px 0;">${d.noAgentsFilter}</div>`;
+        elMapView.innerHTML = (groupsHtml + idleHtml) || `<div class="muted" style="text-align:center; padding:24px 0;">${escapeHtml(d.noAgentsFilter)}</div>`;
         bindAgentClicks(elMapView);
       }
 
@@ -1320,8 +1354,8 @@
 
         elInspHistory.innerHTML = (agent.history || []).slice().reverse().slice(0, 3).map((h) => `
           <div class="row-between sub-box" style="padding: 6px 8px; flex-direction:row;">
-            <span class="truncate">${h.summary} <span class="mono muted">(${h.tech || ''})</span></span>
-            <span class="mono muted" style="flex-shrink:0;">${h.time}</span>
+            <span class="truncate">${escapeHtml(h.summary)} <span class="mono muted">(${escapeHtml(h.tech || '')})</span></span>
+            <span class="mono muted" style="flex-shrink:0;">${escapeHtml(h.time)}</span>
           </div>
         `).join('');
       }
@@ -1330,22 +1364,22 @@
         const d = t();
         const items = getVisibleFeedItems();
         if (items.length === 0) {
-          elLiveFeed.innerHTML = `<div class="muted" style="padding:8px 0;">${d.noEventsFilter}</div>`;
+          elLiveFeed.innerHTML = `<div class="muted" style="padding:8px 0;">${escapeHtml(d.noEventsFilter)}</div>`;
           return;
         }
         elLiveFeed.innerHTML = items.map((item) => {
           const isSel = item.agentId === state.selectedId;
-          const dotColor = stateDotVar(item.stateKind);
+          const dotColor = safeCssColor(stateDotVar(item.stateKind), 'var(--muted-foreground)');
           return `
-            <button type="button" data-agent-id="${item.agentId}" class="feed-item ${isSel ? 'selected' : ''}">
+            <button type="button" data-agent-id="${escapeHtml(item.agentId)}" class="feed-item ${isSel ? 'selected' : ''}">
               <div class="row-between">
                 <span class="row-center" style="font-weight:600;">
-                  <span class="dot" style="background:${dotColor};"></span>${item.agentName}
+                  <span class="dot" style="background:${dotColor};"></span>${escapeHtml(item.agentName)}
                 </span>
-                <span class="mono muted">${item.time}</span>
+                <span class="mono muted">${escapeHtml(item.time)}</span>
               </div>
-              <div class="truncate">${item.summary}</div>
-              <div class="mono muted truncate" style="font-size:11.5px;">${item.tech || ''}</div>
+              <div class="truncate">${escapeHtml(item.summary)}</div>
+              <div class="mono muted truncate" style="font-size:11.5px;">${escapeHtml(item.tech || '')}</div>
             </button>
           `;
         }).join('');
@@ -1378,15 +1412,18 @@
         if (!Array.isArray(timeline) || timeline.length < 2) {
           return `<div class="muted" style="text-align:center; padding:18px 0; font-size:12px;">—</div>`;
         }
+        const safeAccent = safeCssColor(accentColor, 'var(--primary)');
         const W = 400;
         const H = 88;
         const padX = 6;
         const padY = 8;
-        const maxVal = Math.max(...timeline.map((p) => p.used), Math.round(limit * 0.1), 1000);
+        const numericLimit = Math.max(0, Number(limit) || 0);
+        const maxVal = Math.max(...timeline.map((p) => Math.max(0, Number(p?.used) || 0)), Math.round(numericLimit * 0.1), 1000);
         const pts = timeline.map((p, idx) => {
+          const used = Math.max(0, Number(p?.used) || 0);
           const x = padX + (idx / (timeline.length - 1)) * (W - padX * 2);
-          const y = H - padY - (p.used / maxVal) * (H - padY * 2);
-          return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), used: p.used, time: p.time };
+          const y = H - padY - (used / maxVal) * (H - padY * 2);
+          return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), used, time: p?.time };
         });
         const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ');
         const areaPath = `${linePath} L${pts[pts.length - 1].x},${H - padY} L${pts[0].x},${H - padY} Z`;
@@ -1395,23 +1432,23 @@
           <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:92px; display:block;" preserveAspectRatio="none">
             <defs>
               <linearGradient id="ctxGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="${accentColor}" stop-opacity="0.32"/>
-                <stop offset="100%" stop-color="${accentColor}" stop-opacity="0.02"/>
+                <stop offset="0%" stop-color="${safeAccent}" stop-opacity="0.32"/>
+                <stop offset="100%" stop-color="${safeAccent}" stop-opacity="0.02"/>
               </linearGradient>
             </defs>
             <line x1="${padX}" y1="${padY}" x2="${W - padX}" y2="${padY}" stroke="var(--card-border)" stroke-dasharray="3 3" stroke-width="1"/>
             <line x1="${padX}" y1="${H / 2}" x2="${W - padX}" y2="${H / 2}" stroke="var(--card-border)" stroke-dasharray="3 3" stroke-width="1"/>
             <path d="${areaPath}" fill="url(#ctxGrad)"/>
-            <path d="${linePath}" fill="none" stroke="${accentColor}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-            <circle cx="${last.x}" cy="${last.y}" r="3.5" fill="${accentColor}"/>
+            <path d="${linePath}" fill="none" stroke="${safeAccent}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+            <circle cx="${last.x}" cy="${last.y}" r="3.5" fill="${safeAccent}"/>
           </svg>
         `;
       }
 
-      function renderQuotaGuardCard(d, escAttr) {
+      function renderQuotaGuardCard(d) {
         const qg = state.quotaGuard;
         if (!qg || (!qg.installed && !qg.hasStats)) {
-          return `<div class="qg-hint-line">${d.qgOptionalHint}</div>`;
+          return `<div class="qg-hint-line">${escapeHtml(d.qgOptionalHint)}</div>`;
         }
 
         const isObserve = Boolean(qg.observeOnly);
@@ -1419,16 +1456,16 @@
         const modeClass = !isEnabled ? 'disabled' : (isObserve ? 'observe' : 'active');
         const modeWord = !isEnabled ? d.qgModeDisabled : (isObserve ? d.qgModeObserve : d.qgModeActive);
         const profilePart = qg.mode && qg.mode !== 'observe' ? ` · ${qg.mode}` : '';
-        const versionBadge = qg.version ? `<span class="badge mono">v${escAttr(qg.version)}</span>` : '';
+        const versionBadge = qg.version ? `<span class="badge mono">v${escapeHtml(qg.version)}</span>` : '';
 
         const th = qg.thresholds || {};
-        const dailyBudget = th.dailyUncachedBudgetTokens || 0;
-        const weeklyBudget = th.weeklyUncachedBudgetTokens || 0;
+        const dailyBudget = Number(th.dailyUncachedBudgetTokens) || 0;
+        const weeklyBudget = Number(th.weeklyUncachedBudgetTokens) || 0;
         const budgetParts = [];
         if (dailyBudget > 0) budgetParts.push(`${fmtCompactNum(dailyBudget)}${d.qgPerDay}`);
         if (weeklyBudget > 0) budgetParts.push(`${fmtCompactNum(weeklyBudget)}${d.qgPerWeek}`);
         const budgetLineHtml = budgetParts.length > 0
-          ? `<div class="qg-budget-line mono has-tip" tabindex="0" data-tip="${escAttr(d.qgTipBudget)}">${d.qgLocalBudgetPrefix} <strong>${budgetParts.join(' · ')}</strong><span class="tip-icon">?</span></div>`
+          ? `<div class="qg-budget-line mono has-tip" tabindex="0" data-tip="${escapeHtml(d.qgTipBudget)}">${escapeHtml(d.qgLocalBudgetPrefix)} <strong>${escapeHtml(budgetParts.join(' · '))}</strong><span class="tip-icon">?</span></div>`
           : '';
 
         const s = qg.stats;
@@ -1437,30 +1474,30 @@
             <div class="sub-box" style="gap: 6px;">
               <div class="row-between">
                 <div class="row-center">
-                  <span class="title has-tip" tabindex="0" data-tip="${escAttr(d.qgTipCard)}">${d.qgTitle}<span class="tip-icon">?</span></span>
+                  <span class="title has-tip" tabindex="0" data-tip="${escapeHtml(d.qgTipCard)}">${escapeHtml(d.qgTitle)}<span class="tip-icon">?</span></span>
                   ${versionBadge}
                 </div>
-                <span class="qg-mode-badge ${modeClass} mono">${modeWord}${escAttr(profilePart)}</span>
+                <span class="qg-mode-badge ${modeClass} mono">${escapeHtml(modeWord)}${escapeHtml(profilePart)}</span>
               </div>
               ${budgetLineHtml}
-              <div class="muted" style="font-size: 11.5px;">${d.qgNoEventsYet}</div>
+              <div class="muted" style="font-size: 11.5px;">${escapeHtml(d.qgNoEventsYet)}</div>
             </div>
           `;
         }
 
         const showObsReads = isObserve && s.duplicateReadsObserved > 0;
         const dupLabel = showObsReads ? d.qgDupReadsObs : d.qgDupReads;
-        const dupCount = showObsReads ? s.duplicateReadsObserved : s.duplicateReadsBlocked;
-        const dupEstTok = showObsReads ? s.estObservedReadTokens : s.estSavedReadTokens;
+        const dupCount = Number(showObsReads ? s.duplicateReadsObserved : s.duplicateReadsBlocked) || 0;
+        const dupEstTok = Number(showObsReads ? s.estObservedReadTokens : s.estSavedReadTokens) || 0;
         const dupEstLabel = dupEstTok > 0 ? fmtCompactNum(dupEstTok) : '';
-        const ctxBudgetTotal = (s.contextWarnings || 0) + (s.sessionBudgetWarnings || 0);
-        const idleColdWarnings = s.idleColdCacheWarnings || 0;
-        const swapAlerts = s.swapAlerts || 0;
-        const loopTerms = (s.loopTerminations || 0) + (s.loopTerminationsObserved || 0);
-        const loopTotal = (s.loopWarnings || 0) + loopTerms;
+        const ctxBudgetTotal = (Number(s.contextWarnings) || 0) + (Number(s.sessionBudgetWarnings) || 0);
+        const idleColdWarnings = Number(s.idleColdCacheWarnings) || 0;
+        const swapAlerts = Number(s.swapAlerts) || 0;
+        const loopTerms = (Number(s.loopTerminations) || 0) + (Number(s.loopTerminationsObserved) || 0);
+        const loopTotal = (Number(s.loopWarnings) || 0) + loopTerms;
 
-        const searchObs = s.duplicateSearchesObserved || 0;
-        const searchBlk = s.duplicateSearchesBlocked || 0;
+        const searchObs = Number(s.duplicateSearchesObserved) || 0;
+        const searchBlk = Number(s.duplicateSearchesBlocked) || 0;
         const sg = qg.searchGuard || { enabled: false, observeOnly: true };
         const searchIsObs = isObserve || sg.observeOnly !== false;
         const showSearchBlk = !searchIsObs && (searchBlk > 0 || searchObs === 0);
@@ -1468,10 +1505,10 @@
         if (sg.enabled || searchObs > 0 || searchBlk > 0) {
           const searchLabel = showSearchBlk ? d.qgSearchBlk(searchBlk) : d.qgSearchObs(searchObs);
           const searchCol = (showSearchBlk ? searchBlk : searchObs) > 0 ? 'var(--foreground)' : 'var(--muted-foreground)';
-          metaChips.push(`<span class="has-tip mono" tabindex="0" style="color:${searchCol};" data-tip="${escAttr(d.qgTipSearch(searchIsObs, searchObs, searchBlk))}">${searchLabel}<span class="tip-icon">?</span></span>`);
+          metaChips.push(`<span class="has-tip mono" tabindex="0" style="color:${searchCol};" data-tip="${escapeHtml(d.qgTipSearch(searchIsObs, searchObs, searchBlk))}">${escapeHtml(searchLabel)}<span class="tip-icon">?</span></span>`);
         }
         if (idleColdWarnings > 0) {
-          metaChips.push(`<span class="has-tip mono" tabindex="0" style="color:var(--warning);" data-tip="${escAttr(d.qgTipIdleCold(th.idleColdCacheWarnMinutes || 0))}">${d.qgIdleCold(idleColdWarnings)}<span class="tip-icon">?</span></span>`);
+          metaChips.push(`<span class="has-tip mono" tabindex="0" style="color:var(--warning);" data-tip="${escapeHtml(d.qgTipIdleCold(Number(th.idleColdCacheWarnMinutes) || 0))}">${escapeHtml(d.qgIdleCold(idleColdWarnings))}<span class="tip-icon">?</span></span>`);
         }
         const metaStripHtml = metaChips.length > 0 ? `<div class="qg-meta-strip">${metaChips.join('')}</div>` : '';
 
@@ -1485,28 +1522,28 @@
           <div class="sub-box" style="gap: 8px;">
             <div class="row-between">
               <div class="row-center">
-                <span class="title has-tip" tabindex="0" data-tip="${escAttr(d.qgTipCard)}">${d.qgTitle}<span class="tip-icon">?</span></span>
+                <span class="title has-tip" tabindex="0" data-tip="${escapeHtml(d.qgTipCard)}">${escapeHtml(d.qgTitle)}<span class="tip-icon">?</span></span>
                 ${versionBadge}
               </div>
-              <span class="qg-mode-badge ${modeClass} mono">${modeWord}${escAttr(profilePart)}</span>
+              <span class="qg-mode-badge ${modeClass} mono">${escapeHtml(modeWord)}${escapeHtml(profilePart)}</span>
             </div>
 
             <div class="ctx-metrics">
-              <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.qgTipDup(showObsReads, dupEstLabel))}">
-                <span class="muted has-tip" style="font-size:11px;">${dupLabel}<span class="tip-icon">?</span></span>
-                <span class="mono" style="font-size:14px; font-weight:600; color:${dupCount > 0 ? 'var(--success)' : 'var(--foreground)'};">${dupCount}${dupEstLabel ? ` <span class="muted" style="font-size:10.5px; font-weight:500;">~${dupEstLabel}</span>` : ''}</span>
+              <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.qgTipDup(showObsReads, dupEstLabel))}">
+                <span class="muted has-tip" style="font-size:11px;">${escapeHtml(dupLabel)}<span class="tip-icon">?</span></span>
+                <span class="mono" style="font-size:14px; font-weight:600; color:${dupCount > 0 ? 'var(--success)' : 'var(--foreground)'};">${escapeHtml(dupCount)}${dupEstLabel ? ` <span class="muted" style="font-size:10.5px; font-weight:500;">~${escapeHtml(dupEstLabel)}</span>` : ''}</span>
               </div>
-              <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.qgTipCtxWarn(s.contextWarnings || 0, s.sessionBudgetWarnings || 0, idleColdWarnings))}">
-                <span class="muted has-tip" style="font-size:11px;">${d.qgCtxWarn}<span class="tip-icon">?</span></span>
-                <span class="mono" style="font-size:14px; font-weight:600; color:${ctxBudgetTotal > 0 ? 'var(--warning)' : 'var(--foreground)'};">${ctxBudgetTotal}</span>
+              <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.qgTipCtxWarn(Number(s.contextWarnings) || 0, Number(s.sessionBudgetWarnings) || 0, idleColdWarnings))}">
+                <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.qgCtxWarn)}<span class="tip-icon">?</span></span>
+                <span class="mono" style="font-size:14px; font-weight:600; color:${ctxBudgetTotal > 0 ? 'var(--warning)' : 'var(--foreground)'};">${escapeHtml(ctxBudgetTotal)}</span>
               </div>
-              <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.qgTipSwap)}">
-                <span class="muted has-tip" style="font-size:11px;">${d.qgSwapAlerts}<span class="tip-icon">?</span></span>
-                <span class="mono" style="font-size:14px; font-weight:600; color:${swapAlerts > 0 ? 'var(--warning)' : 'var(--foreground)'};">${swapAlerts}</span>
+              <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.qgTipSwap)}">
+                <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.qgSwapAlerts)}<span class="tip-icon">?</span></span>
+                <span class="mono" style="font-size:14px; font-weight:600; color:${swapAlerts > 0 ? 'var(--warning)' : 'var(--foreground)'};">${escapeHtml(swapAlerts)}</span>
               </div>
-              <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.qgTipLoop(s.loopWarnings || 0, loopTerms))}">
-                <span class="muted has-tip" style="font-size:11px;">${d.qgLoopBrakes}<span class="tip-icon">?</span></span>
-                <span class="mono" style="font-size:14px; font-weight:600; color:${loopTotal > 0 ? 'var(--error)' : 'var(--foreground)'};">${loopTotal}</span>
+              <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.qgTipLoop(Number(s.loopWarnings) || 0, loopTerms))}">
+                <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.qgLoopBrakes)}<span class="tip-icon">?</span></span>
+                <span class="mono" style="font-size:14px; font-weight:600; color:${loopTotal > 0 ? 'var(--error)' : 'var(--foreground)'};">${escapeHtml(loopTotal)}</span>
               </div>
             </div>
 
@@ -1514,8 +1551,8 @@
             ${budgetLineHtml}
 
             <div class="row-between muted mono" style="font-size: 11px;">
-              <span>${d.qgHooks(s.hookInvocations || 0)}</span>
-              <span>${updatedTime || '—'}</span>
+              <span>${escapeHtml(d.qgHooks(Number(s.hookInvocations) || 0))}</span>
+              <span>${escapeHtml(updatedTime || '—')}</span>
             </div>
           </div>
         `;
@@ -1523,19 +1560,19 @@
 
       function renderContextView() {
         const d = t();
-        const escAttr = (s) => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-        const qgHtml = renderQuotaGuardCard(d, escAttr);
+        const qgHtml = renderQuotaGuardCard(d);
         const agent = getContextTargetAgent();
         if (!agent || !agent.contextWindow) {
-          elContextView.innerHTML = `<div class="muted" style="text-align:center; padding:24px 0;">${d.ctxNoData}</div>${qgHtml}`;
+          elContextView.innerHTML = `<div class="muted" style="text-align:center; padding:24px 0;">${escapeHtml(d.ctxNoData)}</div>${qgHtml}`;
           return;
         }
         const cw = agent.contextWindow;
-        const barCol = cw.percent >= 85 ? 'var(--error)' : (cw.percent >= 70 ? 'var(--warning)' : 'var(--primary)');
-        const warnBanner = cw.percent >= 85
-          ? `<div class="sub-box" style="border-color: var(--error); color: var(--error); font-weight: 500; font-size: 12px;">⚠ ${d.ctxCompactCrit}</div>`
-          : (cw.percent >= 70
-              ? `<div class="sub-box" style="border-color: var(--warning); color: var(--warning); font-weight: 500; font-size: 12px;">⚠ ${d.ctxCompactWarn}</div>`
+        const pctNum = Math.min(100, Math.max(0, Number(cw.percent) || 0));
+        const barCol = safeCssColor(pctNum >= 85 ? 'var(--error)' : (pctNum >= 70 ? 'var(--warning)' : 'var(--primary)'), 'var(--primary)');
+        const warnBanner = pctNum >= 85
+          ? `<div class="sub-box" style="border-color: var(--error); color: var(--error); font-weight: 500; font-size: 12px;">⚠ ${escapeHtml(d.ctxCompactCrit)}</div>`
+          : (pctNum >= 70
+              ? `<div class="sub-box" style="border-color: var(--warning); color: var(--warning); font-weight: 500; font-size: 12px;">⚠ ${escapeHtml(d.ctxCompactWarn)}</div>`
               : '');
 
         const swapKind = cw.lastSwap?.kind === 'thinking-tier-shift' ? 'thinking-tier-shift' : 'model-swap';
@@ -1544,23 +1581,23 @@
           ? `
             <div class="ctx-swap-strip">
               <div class="row-center" style="gap: 5px;">
-                <span class="muted has-tip" tabindex="0" data-tip="${escAttr(d.ctxTipSwaps(cw.lastSwap.from, cw.lastSwap.to, cw.lastSwap.time, swapKind))}">${d.ctxSwapsLabel(cw.swapCount)}<span class="tip-icon">?</span></span>
-                <span class="badge mono" style="font-size:10.5px; padding:1px 6px;">${swapKindTag}</span>
+                <span class="muted has-tip" tabindex="0" data-tip="${escapeHtml(d.ctxTipSwaps(cw.lastSwap.from, cw.lastSwap.to, cw.lastSwap.time, swapKind))}">${escapeHtml(d.ctxSwapsLabel(cw.swapCount))}<span class="tip-icon">?</span></span>
+                <span class="badge mono" style="font-size:10.5px; padding:1px 6px;">${escapeHtml(swapKindTag)}</span>
               </div>
-              <span class="mono" style="font-weight:600; color:${cw.lastSwap.cacheHitRate < 35 ? 'var(--warning)' : 'var(--muted-foreground)'};">${d.ctxLastSwapHit(cw.lastSwap.cacheHitRate)}</span>
+              <span class="mono" style="font-weight:600; color:${cw.lastSwap.cacheHitRate < 35 ? 'var(--warning)' : 'var(--muted-foreground)'};">${escapeHtml(d.ctxLastSwapHit(cw.lastSwap.cacheHitRate))}</span>
             </div>
           `
           : '';
 
-        const maxSpike = cw.topSpikes?.length ? Math.max(...cw.topSpikes.map((s) => s.delta), 1) : 1;
+        const maxSpike = cw.topSpikes?.length ? Math.max(...cw.topSpikes.map((s) => Number(s.delta) || 0), 1) : 1;
         const spikesHtml = (cw.topSpikes && cw.topSpikes.length > 0)
           ? cw.topSpikes.map((sp) => {
-              const wPct = Math.max(8, Math.round((sp.delta / maxSpike) * 100));
+              const wPct = Math.min(100, Math.max(8, Math.round(((Number(sp.delta) || 0) / maxSpike) * 100)));
               return `
                 <div class="ctx-spike-row">
                   <div class="row-between" style="flex-wrap:nowrap;">
-                    <span class="mono truncate" style="font-size:11.5px; color:var(--foreground);">${sp.label}</span>
-                    <span class="mono" style="font-size:11.5px; font-weight:600; color:${barCol}; flex-shrink:0;">+${fmtCompactNum(sp.delta)}</span>
+                    <span class="mono truncate" style="font-size:11.5px; color:var(--foreground);">${escapeHtml(sp.label)}</span>
+                    <span class="mono" style="font-size:11.5px; font-weight:600; color:${barCol}; flex-shrink:0;">+${escapeHtml(fmtCompactNum(sp.delta))}</span>
                   </div>
                   <div class="ctx-bar-track" style="height:4px;">
                     <div class="ctx-bar-fill" style="width:${wPct}%; background:${barCol};"></div>
@@ -1568,23 +1605,23 @@
                 </div>
               `;
             }).join('')
-          : `<div class="muted" style="font-size:12px;">${d.ctxNoSpikes}</div>`;
+          : `<div class="muted" style="font-size:12px;">${escapeHtml(d.ctxNoSpikes)}</div>`;
 
         elContextView.innerHTML = `
           <div class="sub-box" style="gap: 8px;">
             <div class="row-between">
               <div class="row-center">
-                <span class="title has-tip" tabindex="0" data-tip="${escAttr(d.ctxTipWindow)}">${d.ctxTitle}<span class="tip-icon">?</span></span>
-                <span class="badge">${agent.name}</span>
+                <span class="title has-tip" tabindex="0" data-tip="${escapeHtml(d.ctxTipWindow)}">${escapeHtml(d.ctxTitle)}<span class="tip-icon">?</span></span>
+                <span class="badge">${escapeHtml(agent.name)}</span>
               </div>
-              <span class="badge mono">${agent.modelBadge}</span>
+              <span class="badge mono">${escapeHtml(agent.modelBadge)}</span>
             </div>
             <div class="row-between" style="align-items:baseline;">
-              <span class="mono" style="font-size: 24px; font-weight: 700; color: ${barCol};">${cw.percent}%</span>
-              <span class="mono muted" style="font-size: 12.5px;">${fmtCompactNum(cw.used)} / ${fmtCompactNum(cw.limit)}</span>
+              <span class="mono" style="font-size: 24px; font-weight: 700; color: ${barCol};">${escapeHtml(cw.percent)}%</span>
+              <span class="mono muted" style="font-size: 12.5px;">${escapeHtml(fmtCompactNum(cw.used))} / ${escapeHtml(fmtCompactNum(cw.limit))}</span>
             </div>
             <div class="ctx-bar-track">
-              <div class="ctx-bar-fill" style="width: ${Math.max(1, cw.percent)}%; background: ${barCol};"></div>
+              <div class="ctx-bar-fill" style="width: ${Math.max(1, pctNum)}%; background: ${barCol};"></div>
             </div>
             ${swapStrip}
           </div>
@@ -1592,35 +1629,35 @@
           ${warnBanner}
 
           <div class="ctx-metrics">
-            <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.ctxTipCacheHit)}">
-              <span class="muted has-tip" style="font-size:11px;">${d.ctxCacheHit}<span class="tip-icon">?</span></span>
-              <span class="mono" style="font-size:14px; font-weight:600; color:var(--success);">${cw.cacheHitRate}%</span>
+            <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.ctxTipCacheHit)}">
+              <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.ctxCacheHit)}<span class="tip-icon">?</span></span>
+              <span class="mono" style="font-size:14px; font-weight:600; color:var(--success);">${escapeHtml(cw.cacheHitRate)}%</span>
             </div>
-            <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.ctxTipCacheRead)}">
-              <span class="muted has-tip" style="font-size:11px;">${d.ctxCacheRead}<span class="tip-icon">?</span></span>
-              <span class="mono" style="font-size:14px; font-weight:600;">${fmtCompactNum(cw.lastCacheRead)}</span>
+            <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.ctxTipCacheRead)}">
+              <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.ctxCacheRead)}<span class="tip-icon">?</span></span>
+              <span class="mono" style="font-size:14px; font-weight:600;">${escapeHtml(fmtCompactNum(cw.lastCacheRead))}</span>
             </div>
-            <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.ctxTipFreshIn)}">
-              <span class="muted has-tip" style="font-size:11px;">${d.ctxFreshIn}<span class="tip-icon">?</span></span>
-              <span class="mono" style="font-size:14px; font-weight:600;">${fmtCompactNum(cw.lastInput)}</span>
+            <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.ctxTipFreshIn)}">
+              <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.ctxFreshIn)}<span class="tip-icon">?</span></span>
+              <span class="mono" style="font-size:14px; font-weight:600;">${escapeHtml(fmtCompactNum(cw.lastInput))}</span>
             </div>
-            <div class="ctx-metric-card" tabindex="0" data-tip="${escAttr(d.ctxTipLastOut)}">
-              <span class="muted has-tip" style="font-size:11px;">${d.ctxLastOut}<span class="tip-icon">?</span></span>
-              <span class="mono" style="font-size:14px; font-weight:600;">${fmtCompactNum(cw.lastOutput)}</span>
+            <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.ctxTipLastOut)}">
+              <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.ctxLastOut)}<span class="tip-icon">?</span></span>
+              <span class="mono" style="font-size:14px; font-weight:600;">${escapeHtml(fmtCompactNum(cw.lastOutput))}</span>
             </div>
           </div>
 
           <div class="sub-box" style="gap: 6px;">
             <div class="row-between" style="font-size:12px;">
-              <span class="muted has-tip" tabindex="0" style="font-weight:500;" data-tip="${escAttr(d.ctxTipTimeline)}">${d.ctxTimeline}<span class="tip-icon">?</span></span>
-              <span class="mono muted">${d.ctxTurns(cw.totalTurns)}</span>
+              <span class="muted has-tip" tabindex="0" style="font-weight:500;" data-tip="${escapeHtml(d.ctxTipTimeline)}">${escapeHtml(d.ctxTimeline)}<span class="tip-icon">?</span></span>
+              <span class="mono muted">${escapeHtml(d.ctxTurns(cw.totalTurns))}</span>
             </div>
             ${buildTimelineChartSVG(cw.timeline, cw.limit, barCol)}
           </div>
 
           <div style="display:flex; flex-direction:column; gap:6px;">
             <div class="muted" style="font-size:12px; font-weight:500;">
-              <span class="has-tip" tabindex="0" data-tip="${escAttr(d.ctxTipSpikes)}">${d.ctxTopSpikes}<span class="tip-icon">?</span></span>
+              <span class="has-tip" tabindex="0" data-tip="${escapeHtml(d.ctxTipSpikes)}">${escapeHtml(d.ctxTopSpikes)}<span class="tip-icon">?</span></span>
             </div>
             ${spikesHtml}
           </div>
