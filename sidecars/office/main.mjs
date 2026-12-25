@@ -14,14 +14,16 @@
 
 import {
   closeSync,
+  existsSync,
   openSync,
   readFileSync,
   readSync,
   readdirSync,
+  realpathSync,
   statSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SidecarApp } from 'sidecar_sdk';
 
@@ -31,6 +33,37 @@ const XDG_DATA = process.env.XDG_DATA_HOME || join(HOME, '.local', 'share');
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || XDG_DATA;
 
 const BRAIN_DIR = join(HOME, '.gemini', 'antigravity', 'brain');
+const CONVERSATION_ID_RE = /^[0-9a-f-]{20,}$/i;
+
+export function isValidConversationId(value) {
+  return typeof value === 'string' && CONVERSATION_ID_RE.test(value);
+}
+
+function isPathInsideDir(baseDir, candidatePath) {
+  const rel = relative(baseDir, candidatePath);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+export function resolveBrainSubpath(convId, ...segments) {
+  if (!isValidConversationId(convId)) return null;
+  for (const seg of segments) {
+    if (typeof seg !== 'string' || !seg) return null;
+  }
+  const baseDir = resolve(BRAIN_DIR);
+  const candidate = resolve(baseDir, convId, ...segments);
+  if (!isPathInsideDir(baseDir, candidate)) return null;
+
+  if (existsSync(candidate)) {
+    try {
+      const realBase = realpathSync(baseDir);
+      const realCandidate = realpathSync(candidate);
+      if (!isPathInsideDir(realBase, realCandidate)) return null;
+    } catch {
+      return null;
+    }
+  }
+  return candidate;
+}
 const QUOTA_GUARD_PLUGIN_JSON = join(HOME, '.gemini', 'config', 'plugins', 'antigravity-quota-guard', 'plugin.json');
 const QUOTA_GUARD_CONFIG_PATH = join(HOME, '.gemini', 'config', 'agy-guard.json');
 const QUOTA_GUARD_STATS_PATH = join(HOME, '.gemini', 'config', 'agy-guard-stats.json');
@@ -725,19 +758,21 @@ function parseAntigravityEntry(entry, subagentParentMap, lang, tracker = null) {
     }
   }
 
-  const swarmMembersPath = join(BRAIN_DIR, entry.id, '.system_generated', 'swarm', 'members.json');
+  const swarmMembersPath = resolveBrainSubpath(entry.id, '.system_generated', 'swarm', 'members.json');
   try {
-    const swarmFile = readCachedJsonFile(swarmMembersPath, tracker);
-    if (swarmFile.exists && swarmFile.data) {
-      const roster = swarmFile.data;
-      for (const [memberName, member] of Object.entries(roster?.members || {})) {
-        const cid = member?.conversationId;
-        if (typeof cid === 'string' && cid && cid !== entry.id && !subagentParentMap.has(cid)) {
-          subagentParentMap.set(cid, {
-            parentId: entry.id,
-            role: `${memberName} (${member.role || 'worker'})`,
-            typeName: 'swarm',
-          });
+    if (swarmMembersPath) {
+      const swarmFile = readCachedJsonFile(swarmMembersPath, tracker);
+      if (swarmFile.exists && swarmFile.data) {
+        const roster = swarmFile.data;
+        for (const [memberName, member] of Object.entries(roster?.members || {})) {
+          const cid = member?.conversationId;
+          if (isValidConversationId(cid) && cid !== entry.id && !subagentParentMap.has(cid)) {
+            subagentParentMap.set(cid, {
+              parentId: entry.id,
+              role: `${memberName} (${member.role || 'worker'})`,
+              typeName: 'swarm',
+            });
+          }
         }
       }
     }
@@ -788,53 +823,58 @@ function scanAntigravitySessions(nowMs, currentConvId, scope, lang, tracker = nu
     return { sessions: [], subagentParentMap: new Map(), cliCallerConvId: null, currentSession: null };
   }
 
+  const safeCurrentConvId = isValidConversationId(currentConvId) ? currentConvId : '';
   const subagentParentMap = new Map();
   const parsedSessions = [];
 
-  if (scope === 'current' && currentConvId) {
-    const curPath = join(BRAIN_DIR, currentConvId, '.system_generated', 'logs', 'transcript.jsonl');
-    const curStat = safeStat(curPath);
-    recordTrackedPath(tracker, curPath, curStat);
-    if (curStat) {
-      try {
-        const curParsed = parseAntigravityEntry(
-          { id: currentConvId, logPath: curPath, mtimeMs: curStat.mtimeMs },
-          subagentParentMap,
-          lang,
-          tracker,
-        );
-        if (curParsed) {
-          parsedSessions.push(curParsed);
-          const childIds = [...subagentParentMap.entries()]
-            .filter(([, info]) => info.parentId === currentConvId)
-            .map(([cid]) => cid)
-            .slice(0, 16);
-          for (const cid of childIds) {
-            const cPath = join(BRAIN_DIR, cid, '.system_generated', 'logs', 'transcript.jsonl');
-            const cStat = safeStat(cPath);
-            recordTrackedPath(tracker, cPath, cStat);
-            if (!cStat) continue;
-            try {
-              const cp = parseAntigravityEntry(
-                { id: cid, logPath: cPath, mtimeMs: cStat.mtimeMs },
-                subagentParentMap,
-                lang,
-                tracker,
-              );
-              if (cp) parsedSessions.push(cp);
-            } catch {}
+  if (scope === 'current' && safeCurrentConvId) {
+    const curPath = resolveBrainSubpath(safeCurrentConvId, '.system_generated', 'logs', 'transcript.jsonl');
+    if (curPath) {
+      const curStat = safeStat(curPath);
+      recordTrackedPath(tracker, curPath, curStat);
+      if (curStat) {
+        try {
+          const curParsed = parseAntigravityEntry(
+            { id: safeCurrentConvId, logPath: curPath, mtimeMs: curStat.mtimeMs },
+            subagentParentMap,
+            lang,
+            tracker,
+          );
+          if (curParsed) {
+            parsedSessions.push(curParsed);
+            const childIds = [...subagentParentMap.entries()]
+              .filter(([, info]) => info.parentId === safeCurrentConvId)
+              .map(([cid]) => cid)
+              .slice(0, 16);
+            for (const cid of childIds) {
+              const cPath = resolveBrainSubpath(cid, '.system_generated', 'logs', 'transcript.jsonl');
+              if (!cPath) continue;
+              const cStat = safeStat(cPath);
+              recordTrackedPath(tracker, cPath, cStat);
+              if (!cStat) continue;
+              try {
+                const cp = parseAntigravityEntry(
+                  { id: cid, logPath: cPath, mtimeMs: cStat.mtimeMs },
+                  subagentParentMap,
+                  lang,
+                  tracker,
+                );
+                if (cp) parsedSessions.push(cp);
+              } catch {}
+            }
+            return { sessions: parsedSessions, subagentParentMap, cliCallerConvId: safeCurrentConvId, currentSession: curParsed };
           }
-          return { sessions: parsedSessions, subagentParentMap, cliCallerConvId: currentConvId, currentSession: curParsed };
-        }
-      } catch {}
+        } catch {}
+      }
     }
-    return { sessions: [], subagentParentMap, cliCallerConvId: currentConvId, currentSession: null };
+    return { sessions: [], subagentParentMap, cliCallerConvId: safeCurrentConvId, currentSession: null };
   }
 
   const entries = [];
   for (const name of readdirSync(BRAIN_DIR)) {
-    if (!/^[0-9a-f-]{20,}$/i.test(name)) continue;
-    const logPath = join(BRAIN_DIR, name, '.system_generated', 'logs', 'transcript.jsonl');
+    if (!isValidConversationId(name)) continue;
+    const logPath = resolveBrainSubpath(name, '.system_generated', 'logs', 'transcript.jsonl');
+    if (!logPath) continue;
     const logStat = safeStat(logPath);
     recordTrackedPath(tracker, logPath, logStat);
     if (!logStat) continue;
@@ -843,23 +883,25 @@ function scanAntigravitySessions(nowMs, currentConvId, scope, lang, tracker = nu
 
   entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const picked = entries.slice(0, RECENT_SESSION_LIMIT);
-  if (currentConvId && !picked.some((e) => e.id === currentConvId)) {
-    const curPath = join(BRAIN_DIR, currentConvId, '.system_generated', 'logs', 'transcript.jsonl');
-    const curStat = safeStat(curPath);
-    recordTrackedPath(tracker, curPath, curStat);
-    if (curStat) {
-      picked.unshift({ id: currentConvId, logPath: curPath, mtimeMs: curStat.mtimeMs });
+  if (safeCurrentConvId && !picked.some((e) => e.id === safeCurrentConvId)) {
+    const curPath = resolveBrainSubpath(safeCurrentConvId, '.system_generated', 'logs', 'transcript.jsonl');
+    if (curPath) {
+      const curStat = safeStat(curPath);
+      recordTrackedPath(tracker, curPath, curStat);
+      if (curStat) {
+        picked.unshift({ id: safeCurrentConvId, logPath: curPath, mtimeMs: curStat.mtimeMs });
+      }
     }
   }
 
-  let cliCallerConvId = currentConvId || (picked[0]?.id ?? null);
+  let cliCallerConvId = safeCurrentConvId || (picked[0]?.id ?? null);
   let currentSession = null;
 
   for (const entry of picked) {
     const parsed = parseAntigravityEntry(entry, subagentParentMap, lang, tracker);
     if (!parsed) continue;
     if (Object.values(parsed.cliUsed).some(Boolean)) cliCallerConvId = parsed.id;
-    if (parsed.id === currentConvId) currentSession = parsed;
+    if (parsed.id === safeCurrentConvId) currentSession = parsed;
     parsedSessions.push(parsed);
   }
 
@@ -1503,11 +1545,12 @@ function readQuotaGuardStatus(tracker = null) {
 }
 
 function buildLiveSnapshotInternal(currentConvId, scope = 'current', lang = 'en', tracker = null, nowMs = Date.now()) {
+  const safeConvId = isValidConversationId(currentConvId) ? currentConvId : '';
   const effectiveLang = lang === 'tr' ? 'tr' : 'en';
-  const effectiveScope = scope === 'all' || !currentConvId ? 'all' : 'current';
+  const effectiveScope = scope === 'all' || !safeConvId ? 'all' : 'current';
   const { sessions, subagentParentMap, cliCallerConvId, currentSession } = scanAntigravitySessions(
     nowMs,
-    currentConvId,
+    safeConvId,
     effectiveScope,
     effectiveLang,
     tracker,
@@ -1521,7 +1564,7 @@ function buildLiveSnapshotInternal(currentConvId, scope = 'current', lang = 'en'
     const subInfo = subagentParentMap.get(s.id);
     const isSubagent = Boolean(subInfo);
     const style = classifyModelStyle(s.selectedModel);
-    const isActive = (nowMs - s.mtimeMs) <= ACTIVE_WINDOW_MS || s.id === currentConvId;
+    const isActive = (nowMs - s.mtimeMs) <= ACTIVE_WINDOW_MS || s.id === safeConvId;
     const lastHist = s.history[s.history.length - 1];
 
     const category = isSubagent
@@ -1540,7 +1583,7 @@ function buildLiveSnapshotInternal(currentConvId, scope = 'current', lang = 'en'
     const shortId = s.id.slice(0, 6);
     const displayName = isSubagent
       ? `${subInfo.role} (${shortId})`
-      : `${style.shortModel}${s.id === currentConvId ? L(effectiveLang, ' · This Chat', ' · Bu Sohbet') : ` (${shortId})`}`;
+      : `${style.shortModel}${s.id === safeConvId ? L(effectiveLang, ' · This Chat', ' · Bu Sohbet') : ` (${shortId})`}`;
 
     const humanSummary = isActive
       ? (lastHist?.summary || (s.latestPrompt ? L(effectiveLang, `Working on "${s.latestPrompt}"`, `"${s.latestPrompt}" üzerinde çalışıyor`) : L(effectiveLang, 'Active session', 'Aktif oturum')))
@@ -1653,7 +1696,7 @@ function buildLiveSnapshotInternal(currentConvId, scope = 'current', lang = 'en'
 
   let activeExpiryMs = Infinity;
   for (const agent of agents) {
-    if (agent.status === 'active' && !(agent.provider === 'antigravity' && agent.id === currentConvId)) {
+    if (agent.status === 'active' && !(agent.provider === 'antigravity' && agent.id === safeConvId)) {
       const expiry = agent.mtimeMs + ACTIVE_WINDOW_MS;
       if (expiry < activeExpiryMs) activeExpiryMs = expiry;
     }
@@ -1664,7 +1707,7 @@ function buildLiveSnapshotInternal(currentConvId, scope = 'current', lang = 'en'
       timestamp: new Date(nowMs).toISOString(),
       scope: effectiveScope,
       lang: effectiveLang,
-      currentConversationId: currentConvId || null,
+      currentConversationId: safeConvId || null,
       leadOrchId: leadOrchId || (agents[0]?.id ?? null),
       agents,
       feed: feed.slice(0, 14),
@@ -1684,15 +1727,16 @@ const app = new SidecarApp();
 app.page('/', () => readFileSync(join(__dirname, 'index.html'), 'utf-8'));
 
 export function handleStateRequest(data = {}) {
-  const convId = data.conversationId || app.config.conversationId || '';
-  const scope = data.scope === 'all' ? 'all' : 'current';
-  const lang = data.lang === 'tr' ? 'tr' : 'en';
+  const rawConvId = data?.conversationId || app.config?.conversationId || '';
+  const convId = isValidConversationId(rawConvId) ? rawConvId : '';
+  const scope = data?.scope === 'all' ? 'all' : 'current';
+  const lang = data?.lang === 'tr' ? 'tr' : 'en';
   const cacheKey = `${convId}\0${scope}\0${lang}`;
   const nowMs = Date.now();
   const cached = getBoundedCache(snapshotCache, cacheKey);
 
   if (cached && nowMs < cached.activeExpiryMs && isTrackedFingerprintValid(cached.tracked)) {
-    if (data.etag && data.etag === cached.etag) {
+    if (data?.etag && data.etag === cached.etag) {
       return { unchanged: true, etag: cached.etag };
     }
     return {
@@ -1715,7 +1759,7 @@ export function handleStateRequest(data = {}) {
     SNAPSHOT_CACHE_MAX_ENTRIES,
   );
 
-  if (data.etag && data.etag === snapshot.etag) {
+  if (data?.etag && data.etag === snapshot.etag) {
     return { unchanged: true, etag: snapshot.etag };
   }
   return snapshot;

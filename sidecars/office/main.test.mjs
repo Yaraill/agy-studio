@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after, before, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import * as realFs from 'node:fs';
 import {
@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   mkdirSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
@@ -41,6 +42,10 @@ globalThis.__agyMainTestMock = {
   realFs,
   RealDatabaseSync,
   ioCounts,
+  lastApp: null,
+  registerApp(appInstance) {
+    this.lastApp = appInstance;
+  },
   registerApi(path, fn) {
     registeredHandlers.set(path, fn);
   },
@@ -66,10 +71,22 @@ registerHooks({
         shortCircuit: true,
         source: `
           export class SidecarApp {
-            constructor() { this.config = {}; }
-            page() {}
-            api(path, fn) { globalThis.__agyMainTestMock.registerApi(path, fn); }
-            run() {}
+            constructor() {
+              this.config = {};
+              this.routes = new Map();
+              this.pages = new Map();
+              globalThis.__agyMainTestMock.registerApp(this);
+            }
+            page(path, handler) {
+              this.pages.set(path, handler);
+            }
+            api(path, fn, method = 'GET') {
+              this.routes.set(path, { handler: fn, method });
+              globalThis.__agyMainTestMock.registerApi(path, fn);
+            }
+            run() {
+              this.started = true;
+            }
           }
         `,
       };
@@ -85,6 +102,7 @@ registerHooks({
           export const existsSync = fs.existsSync;
           export const readSync = fs.readSync;
           export const readdirSync = fs.readdirSync;
+          export const realpathSync = fs.realpathSync;
           export const statSync = fs.statSync;
           export function openSync(p, ...rest) {
             counts.openSync++;
@@ -138,6 +156,7 @@ async function loadMainWithHome(homeDir) {
     return {
       ...mod,
       apiState: registeredHandlers.get('/api/state'),
+      mockApp: globalThis.__agyMainTestMock.lastApp,
     };
   } finally {
     if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
@@ -596,4 +615,181 @@ test('parse cache stays bounded at or below max entry cap after scanning >300 di
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe('security: conversationId validation and BRAIN_DIR containment', () => {
+  const VALID_ID = '11111111-2222-3333-4444-555555555555';
+  const VALID_SWARM_CHILD_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const SYMLINK_ESCAPE_ID = '99999999-8888-7777-6666-555555555555';
+  const TRAVERSAL_ID = '../../../../outside-brain-canary';
+  const SWARM_TRAVERSAL_ID = '../../../../outside-swarm-canary';
+
+  const BASELINE_MARKER = 'BASELINE_VALID_SESSION_MARKER';
+  const VALID_SWARM_MARKER = 'VALID_SWARM_CHILD_MARKER';
+  const OUTSIDE_BRAIN_MARKER = 'OUTSIDE_BRAIN_CANARY_MARKER';
+  const OUTSIDE_SWARM_MARKER = 'OUTSIDE_SWARM_CANARY_MARKER';
+  const OUTSIDE_SYMLINK_MARKER = 'OUTSIDE_SYMLINK_CANARY_MARKER';
+
+  let tempRoot;
+  let tempHome;
+  let brainDir;
+  let mainMod;
+  let stateHandler;
+  let mockApp;
+
+  function writeSecurityTranscript(baseDir, marker) {
+    const logsDir = join(baseDir, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    const line = JSON.stringify({
+      type: 'USER_INPUT',
+      content: marker,
+      created_at: new Date().toISOString(),
+      model: 'gemini-3-pro',
+    });
+    writeFileSync(join(logsDir, 'transcript.jsonl'), `${line}\n`, 'utf-8');
+  }
+
+  before(async () => {
+    tempRoot = mkdtempSync(join(tmpdir(), 'agy-studio-test-'));
+    tempHome = join(tempRoot, 'home');
+    brainDir = join(tempHome, '.gemini', 'antigravity', 'brain');
+    mkdirSync(brainDir, { recursive: true });
+
+    // Valid session inside BRAIN_DIR
+    const validDir = join(brainDir, VALID_ID);
+    writeSecurityTranscript(validDir, BASELINE_MARKER);
+
+    // Valid swarm child inside BRAIN_DIR
+    const validSwarmDir = join(brainDir, VALID_SWARM_CHILD_ID);
+    writeSecurityTranscript(validSwarmDir, VALID_SWARM_MARKER);
+
+    // Outside-BRAIN_DIR canary transcripts matching ../../../../<name> from BRAIN_DIR
+    // BRAIN_DIR is <tempRoot>/home/.gemini/antigravity/brain (4 levels below tempRoot)
+    const outsideBrainDir = join(tempRoot, 'outside-brain-canary');
+    writeSecurityTranscript(outsideBrainDir, OUTSIDE_BRAIN_MARKER);
+
+    const outsideSwarmDir = join(tempRoot, 'outside-swarm-canary');
+    writeSecurityTranscript(outsideSwarmDir, OUTSIDE_SWARM_MARKER);
+
+    // Symlink escape inside BRAIN_DIR using a syntactically valid UUID name
+    const outsideSymlinkTarget = join(tempRoot, 'outside-symlink-target');
+    writeSecurityTranscript(outsideSymlinkTarget, OUTSIDE_SYMLINK_MARKER);
+    symlinkSync(outsideSymlinkTarget, join(brainDir, SYMLINK_ESCAPE_ID), 'dir');
+
+    // swarm/members.json containing both a valid swarm child and a traversal payload
+    const swarmDir = join(validDir, '.system_generated', 'swarm');
+    mkdirSync(swarmDir, { recursive: true });
+    writeFileSync(
+      join(swarmDir, 'members.json'),
+      JSON.stringify({
+        members: {
+          legitWorker: { conversationId: VALID_SWARM_CHILD_ID, role: 'worker' },
+          evilTraversal: { conversationId: SWARM_TRAVERSAL_ID, role: 'worker' },
+          evilSymlink: { conversationId: SYMLINK_ESCAPE_ID, role: 'worker' },
+          evilNonString: { conversationId: [TRAVERSAL_ID], role: 'worker' },
+        },
+      }),
+      'utf-8',
+    );
+
+    mainMod = await loadMainWithHome(tempHome);
+    mockApp = mainMod.mockApp;
+    assert.ok(mockApp, 'Expected SidecarApp mock to be instantiated');
+    stateHandler = mockApp.routes.get('/api/state')?.handler;
+    assert.equal(typeof stateHandler, 'function', 'Expected /api/state handler to be registered');
+  });
+
+  after(() => {
+    if (tempRoot) {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('isValidConversationId accepts hex/UUID IDs and rejects traversal or non-strings', () => {
+    const { isValidConversationId } = mainMod;
+    assert.equal(isValidConversationId(VALID_ID), true);
+    assert.equal(isValidConversationId(VALID_ID.toUpperCase()), true);
+    assert.equal(isValidConversationId('0123456789abcdef0123'), true);
+
+    assert.equal(isValidConversationId(''), false);
+    assert.equal(isValidConversationId('short-id-123'), false);
+    assert.equal(isValidConversationId(TRAVERSAL_ID), false);
+    assert.equal(isValidConversationId(`${VALID_ID}/../../etc/passwd`), false);
+    assert.equal(isValidConversationId(`${VALID_ID}\\..\\etc`), false);
+    assert.equal(isValidConversationId('..'), false);
+    assert.equal(isValidConversationId(null), false);
+    assert.equal(isValidConversationId(undefined), false);
+    assert.equal(isValidConversationId(12345678901234567890n), false);
+    assert.equal(isValidConversationId([VALID_ID]), false);
+    assert.equal(isValidConversationId({ toString: () => VALID_ID }), false);
+  });
+
+  test('resolveBrainSubpath allows valid paths inside BRAIN_DIR and rejects traversal or symlink escapes', () => {
+    const { resolveBrainSubpath } = mainMod;
+    const validPath = resolveBrainSubpath(VALID_ID, '.system_generated', 'logs', 'transcript.jsonl');
+    assert.equal(validPath, join(brainDir, VALID_ID, '.system_generated', 'logs', 'transcript.jsonl'));
+
+    assert.equal(resolveBrainSubpath(TRAVERSAL_ID, '.system_generated', 'logs', 'transcript.jsonl'), null);
+    assert.equal(resolveBrainSubpath(VALID_ID, '..', '..', 'outside-brain-canary'), null);
+    assert.equal(resolveBrainSubpath([VALID_ID], '.system_generated', 'logs', 'transcript.jsonl'), null);
+    assert.equal(resolveBrainSubpath(SYMLINK_ESCAPE_ID, '.system_generated', 'logs', 'transcript.jsonl'), null);
+  });
+
+  test('/api/state reads valid UUIDs and rejects traversal in query params and swarm/members.json', () => {
+    mockApp.config = {};
+    const baselineSnap = stateHandler({ conversationId: VALID_ID, scope: 'current', lang: 'en' });
+    const currentSnap = stateHandler({ conversationId: TRAVERSAL_ID, scope: 'current', lang: 'en' });
+    const allSnap = stateHandler({ conversationId: TRAVERSAL_ID, scope: 'all', lang: 'en' });
+
+    const baselineJson = JSON.stringify(baselineSnap);
+    const currentJson = JSON.stringify(currentSnap);
+    const allJson = JSON.stringify(allSnap);
+
+    // Valid baseline session and valid swarm child are present
+    assert.ok(baselineJson.includes(BASELINE_MARKER), 'baselineJson should include valid session marker');
+    assert.ok(baselineJson.includes(VALID_SWARM_MARKER), 'baselineJson should include valid swarm child marker');
+    assert.equal(baselineSnap.currentConversationId, VALID_ID);
+
+    // Outside-BRAIN_DIR canary markers must never appear in any response
+    for (const [label, payload] of [
+      ['baselineJson', baselineJson],
+      ['currentJson', currentJson],
+      ['allJson', allJson],
+    ]) {
+      assert.ok(!payload.includes(OUTSIDE_BRAIN_MARKER), `${label} must exclude outside-brain canary`);
+      assert.ok(!payload.includes(OUTSIDE_SWARM_MARKER), `${label} must exclude outside-swarm canary`);
+      assert.ok(!payload.includes(OUTSIDE_SYMLINK_MARKER), `${label} must exclude outside-symlink canary`);
+    }
+
+    // Invalid traversal conversationId must fall back to null and not echo payload
+    assert.equal(currentSnap.currentConversationId, null);
+    assert.equal(allSnap.currentConversationId, null);
+    assert.ok(!currentJson.includes(TRAVERSAL_ID));
+    assert.ok(!allJson.includes(TRAVERSAL_ID));
+  });
+
+  test('/api/state rejects non-string conversationId values and invalid config fallback safely', () => {
+    mockApp.config = { conversationId: TRAVERSAL_ID };
+
+    const fromConfigSnap = stateHandler({ scope: 'current', lang: 'en' });
+    assert.equal(fromConfigSnap.currentConversationId, null);
+    assert.ok(!JSON.stringify(fromConfigSnap).includes(OUTSIDE_BRAIN_MARKER));
+
+    const fromArraySnap = stateHandler({ conversationId: [TRAVERSAL_ID], scope: 'current', lang: 'en' });
+    assert.equal(fromArraySnap.currentConversationId, null);
+    assert.ok(!JSON.stringify(fromArraySnap).includes(OUTSIDE_BRAIN_MARKER));
+
+    const fromObjectSnap = stateHandler({
+      conversationId: { toString: () => TRAVERSAL_ID },
+      scope: 'all',
+      lang: 'en',
+    });
+    assert.equal(fromObjectSnap.currentConversationId, null);
+    assert.ok(!JSON.stringify(fromObjectSnap).includes(OUTSIDE_BRAIN_MARKER));
+
+    const fromSymlinkSnap = stateHandler({ conversationId: SYMLINK_ESCAPE_ID, scope: 'current', lang: 'en' });
+    assert.ok(!JSON.stringify(fromSymlinkSnap).includes(OUTSIDE_SYMLINK_MARKER));
+
+    mockApp.config = {};
+  });
 });
