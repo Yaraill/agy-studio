@@ -24,6 +24,7 @@
       --success: #22c55e;
       --warning: #f59e0b;
       --error: #ef4444;
+      --target-min-size: 24px;
     }
     *, *::before, *::after { box-sizing: border-box; }
     body {
@@ -74,6 +75,11 @@
       flex-shrink: 0;
     }
     .seg-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: var(--target-min-size);
+      min-width: var(--target-min-size);
       padding: 3px 8px;
       border-radius: 6px;
       font-weight: 500;
@@ -193,6 +199,26 @@
       color: var(--foreground);
       flex-shrink: 0;
     }
+    .desk-btn.status-pill {
+      min-height: var(--target-min-size);
+      min-width: var(--target-min-size);
+      padding: 3px 8px;
+    }
+    .btn-toggle-swarm-expand {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: var(--target-min-size);
+      min-width: var(--target-min-size);
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: var(--primary);
+      font-weight: 500;
+    }
+    details > summary {
+      min-height: var(--target-min-size);
+      align-items: center;
+    }
     .sub-box {
       border-radius: 8px;
       background: var(--content);
@@ -246,6 +272,11 @@
     .screen-live { animation: screenFlicker 1.4s steps(2, end) infinite; }
     .steam-live { animation: steamRise 1.8s steps(2, end) infinite; }
     .ctx-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: var(--target-min-size);
+      min-width: var(--target-min-size);
       font-size: 11.5px;
       padding: 2px 8px;
       border-radius: 6px;
@@ -293,6 +324,10 @@
       align-items: center;
       gap: 4px;
       cursor: help;
+    }
+    .has-tip[data-tip] {
+      min-height: var(--target-min-size);
+      min-width: var(--target-min-size);
     }
     .tip-icon {
       display: inline-flex;
@@ -1170,7 +1205,7 @@
           if (hasOverflow) {
             if (!state.showAllSwarmInStudio) {
               const compactPills = hiddenAgents.map((a) => `
-                <button type="button" data-agent-id="${escapeHtml(a.id)}" class="desk-btn status-pill" style="padding:3px 8px;">
+                <button type="button" data-agent-id="${escapeHtml(a.id)}" class="desk-btn status-pill">
                   <span class="dot" style="width:6px; height:6px; background:${safeCssColor(stateDotVar(a.stateKind), 'var(--muted-foreground)')};"></span>
                   <span>${escapeHtml(a.name)}</span>
                   <span class="muted">· ${escapeHtml(a.humanStatus)}</span>
@@ -1182,7 +1217,7 @@
                   <div class="divider-top" style="display:flex; flex-direction:column; gap:6px;">
                     <div class="row-between" style="font-size:12px;">
                       <span class="muted">${escapeHtml(d.moreCompact(hiddenAgents.length))}</span>
-                      <button type="button" class="btn-toggle-swarm-expand" style="color:var(--primary); font-weight:500;">${escapeHtml(d.expandDesks)}</button>
+                      <button type="button" class="btn-toggle-swarm-expand">${escapeHtml(d.expandDesks)}</button>
                     </div>
                     <div style="display:flex; flex-wrap:wrap; gap:6px;">${compactPills}</div>
                   </div>
@@ -1191,7 +1226,7 @@
             } else {
               overflowHtml = `
                 <div style="padding: 0 10px 10px; text-align:right;">
-                  <button type="button" class="btn-toggle-swarm-expand" style="color:var(--primary); font-weight:500;">${escapeHtml(d.collapseDesks)}</button>
+                  <button type="button" class="btn-toggle-swarm-expand">${escapeHtml(d.collapseDesks)}</button>
                 </div>
               `;
             }

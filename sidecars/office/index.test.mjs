@@ -465,3 +465,60 @@ test('data-agent-id click binding and [data-tip] tooltip work with special chara
   assert.equal(exports.elTooltip.textContent, tipTarget.dataset.tip);
   assert.equal(exports.elTooltip.innerHTML, '');
 });
+
+test('defines shared --target-min-size token and enforces 24px minimum targets across control families', () => {
+  const styleMatch = HTML_SRC.match(/<style>([\s\S]*?)<\/style>/);
+  assert.ok(styleMatch, 'Expected inline <style> block in index.html');
+  const css = styleMatch[1];
+
+  const getRuleBody = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`);
+    const m = css.match(re);
+    assert.ok(m, `Expected CSS rule for selector "${selector}"`);
+    return m[1];
+  };
+
+  assert.match(getRuleBody(':root'), /--target-min-size:\s*24px\s*;/);
+
+  for (const selector of ['.seg-btn', '.ctx-pill-btn', '.btn-toggle-swarm-expand']) {
+    const body = getRuleBody(selector);
+    assert.match(body, /display:\s*inline-flex\s*;/, `${selector} should use inline-flex`);
+    assert.match(body, /align-items:\s*center\s*;/, `${selector} should center children vertically`);
+    assert.match(body, /min-height:\s*var\(--target-min-size\)\s*;/, `${selector} should enforce min-height`);
+    assert.match(body, /min-width:\s*var\(--target-min-size\)\s*;/, `${selector} should enforce min-width`);
+  }
+
+  const summaryBody = getRuleBody('details > summary');
+  assert.match(summaryBody, /min-height:\s*var\(--target-min-size\)\s*;/);
+  assert.match(summaryBody, /align-items:\s*center\s*;/);
+
+  const deskPillBody = getRuleBody('.desk-btn.status-pill');
+  assert.match(deskPillBody, /min-height:\s*var\(--target-min-size\)\s*;/);
+  assert.match(deskPillBody, /min-width:\s*var\(--target-min-size\)\s*;/);
+  assert.match(deskPillBody, /padding:\s*3px 8px\s*;/);
+
+  // Non-interactive .status-pill badges must remain compact
+  const statusPillBody = getRuleBody('.status-pill');
+  assert.doesNotMatch(statusPillBody, /min-height:\s*var\(--target-min-size\)/);
+
+  const hasTipBody = getRuleBody('.has-tip[data-tip]');
+  assert.match(hasTipBody, /min-height:\s*var\(--target-min-size\)\s*;/);
+  assert.match(hasTipBody, /min-width:\s*var\(--target-min-size\)\s*;/);
+
+  // Swarm overflow buttons should use shared classes instead of inline padding/color overrides
+  const { exports, elements } = loadWebviewRuntime();
+  const fixture = buildAdversarialFixture();
+  exports.state.leadOrchId = fixture.orchId;
+  exports.state.selectedId = fixture.orchId;
+  exports.state.agents = fixture.agents;
+  exports.state.feed = fixture.feed;
+  exports.state.quotaGuard = fixture.quotaGuard;
+
+  exports.renderStudioView();
+  const studioHtml = elements.get('studio-view').innerHTML;
+  assert.match(studioHtml, /class="desk-btn status-pill">/);
+  assert.doesNotMatch(studioHtml, /class="desk-btn status-pill"[^>]*style="[^"]*padding:/);
+  assert.match(studioHtml, /<button type="button" class="btn-toggle-swarm-expand">/);
+});
+
