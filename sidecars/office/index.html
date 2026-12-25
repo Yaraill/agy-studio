@@ -25,6 +25,57 @@
       --warning: #f59e0b;
       --error: #ef4444;
       --target-min-size: 24px;
+      --focus-ring: #7dd3fc;
+      --focus-ring-offset: #0b0f17;
+      --tooltip-shadow: rgba(0, 0, 0, 0.28);
+      --svg-floor-shadow: #1e293b;
+      --svg-chair: #475569;
+      --svg-chair-dark: #334155;
+      --svg-pants: #1e293b;
+      --svg-keyboard: #94a3b8;
+      --svg-monitor: #334155;
+      --svg-screen-idle: #475569;
+      --svg-screen-text: #f8fafc;
+      --svg-mug: #f8fafc;
+      --svg-mug-handle: #cbd5e1;
+      --svg-frame: #1e293b;
+      --svg-prop: #64748b;
+      --chart-grid: #222c3f;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --background: #f8fafc;
+        --content: #f1f5f9;
+        --card: #ffffff;
+        --card-border: #cbd5e1;
+        --border: #94a3b8;
+        --foreground: #0f172a;
+        --muted-foreground: #475569;
+        --primary: #0284c7;
+        --primary-foreground: #ffffff;
+        --secondary: #e2e8f0;
+        --secondary-foreground: #0f172a;
+        --accent: #dbeafe;
+        --success: #15803d;
+        --warning: #b45309;
+        --error: #b91c1c;
+        --focus-ring: #0369a1;
+        --focus-ring-offset: #ffffff;
+        --tooltip-shadow: rgba(15, 23, 42, 0.14);
+        --svg-floor-shadow: #94a3b8;
+        --svg-chair: #64748b;
+        --svg-chair-dark: #475569;
+        --svg-pants: #334155;
+        --svg-keyboard: #64748b;
+        --svg-monitor: #475569;
+        --svg-screen-idle: #64748b;
+        --svg-screen-text: #ffffff;
+        --svg-mug: #e2e8f0;
+        --svg-mug-handle: #94a3b8;
+        --svg-frame: #475569;
+        --svg-prop: #475569;
+        --chart-grid: #cbd5e1;
+      }
     }
     *, *::before, *::after { box-sizing: border-box; }
     body {
@@ -341,11 +392,12 @@
       font-weight: 700;
       line-height: 1;
       color: var(--muted-foreground);
-      opacity: 0.85;
       flex-shrink: 0;
     }
     .has-tip:hover .tip-icon,
-    .ctx-metric-card:hover .tip-icon {
+    .has-tip:focus-visible .tip-icon,
+    .ctx-metric-card:hover .tip-icon,
+    .ctx-metric-card:focus-visible .tip-icon {
       border-color: var(--primary);
       color: var(--primary);
       opacity: 1;
@@ -359,7 +411,7 @@
       background: var(--card);
       color: var(--foreground);
       border: 1px solid var(--border);
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+      box-shadow: 0 6px 18px var(--tooltip-shadow);
       font-size: 11.5px;
       line-height: 1.4;
       pointer-events: none;
@@ -393,7 +445,7 @@
     }
     .qg-mode-badge.active { color: var(--success); border-color: var(--success); }
     .qg-mode-badge.observe { color: var(--warning); border-color: var(--warning); }
-    .qg-mode-badge.disabled { color: var(--muted-foreground); opacity: 0.75; }
+    .qg-mode-badge.disabled { color: var(--muted-foreground); }
     .ctx-swap-strip {
       display: flex;
       align-items: center;
@@ -423,8 +475,50 @@
       font-size: 11px;
       text-align: center;
       color: var(--muted-foreground);
-      opacity: 0.72;
       padding-top: 2px;
+    }
+    button:focus-visible,
+    summary:focus-visible,
+    [tabindex]:not([tabindex="-1"]):focus-visible,
+    a[href]:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+    .seg-btn.active:focus-visible,
+    .btn-action.primary:focus-visible,
+    .desk-card.selected:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+      box-shadow: 0 0 0 2px var(--focus-ring-offset);
+    }
+    .floor-box .desk-card:focus-visible,
+    .floor-box .desk-card.selected:focus-visible,
+    .panel-flush .seg-btn:focus-visible,
+    .panel-flush .seg-btn.active:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: -2px;
+      box-shadow: inset 0 0 0 4px var(--focus-ring-offset);
+    }
+    @media (forced-colors: active) {
+      button:focus-visible,
+      summary:focus-visible,
+      [tabindex]:not([tabindex="-1"]):focus-visible,
+      a[href]:focus-visible,
+      .seg-btn.active:focus-visible,
+      .btn-action.primary:focus-visible,
+      .desk-card.selected:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+        box-shadow: none;
+      }
+      .floor-box .desk-card:focus-visible,
+      .floor-box .desk-card.selected:focus-visible,
+      .panel-flush .seg-btn:focus-visible,
+      .panel-flush .seg-btn.active:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+        box-shadow: none;
+      }
     }
   </style>
 </head>
@@ -910,6 +1004,7 @@
         'var(--foreground)',
         'var(--muted-foreground)',
         'var(--card-border)',
+        'var(--svg-screen-idle)',
       ]);
 
       function safeCssColor(value, fallback = '#38bdf8') {
@@ -969,11 +1064,11 @@
         );
 
         const screenColor = safeCssColor(
-          isIdle ? '#475569'
-            : agent.stateKind === 'exec' ? '#22c55e'
-            : agent.stateKind === 'handoff' ? '#f59e0b'
-            : '#38bdf8',
-          '#38bdf8'
+          isIdle ? 'var(--svg-screen-idle)'
+            : agent.stateKind === 'exec' ? 'var(--success)'
+            : agent.stateKind === 'handoff' ? 'var(--warning)'
+            : 'var(--primary)',
+          'var(--primary)'
         );
 
         let headAccessory = '';
@@ -995,11 +1090,11 @@
         let deskProp = '';
         if (isIdle || agent.propType === 'coffee') {
           deskProp = `
-            <rect x="31" y="13" width="3" height="3" fill="#f8fafc"/>
-            <rect x="34" y="14" width="1" height="1" fill="#cbd5e1"/>
+            <rect x="31" y="13" width="3" height="3" fill="var(--svg-mug)"/>
+            <rect x="34" y="14" width="1" height="1" fill="var(--svg-mug-handle)"/>
             <g class="steam-live">
-              <rect x="31" y="10" width="1" height="2" fill="#94a3b8"/>
-              <rect x="33" y="9" width="1" height="2" fill="#94a3b8"/>
+              <rect x="31" y="10" width="1" height="2" fill="var(--muted-foreground)"/>
+              <rect x="33" y="9" width="1" height="2" fill="var(--muted-foreground)"/>
             </g>
           `;
         } else if (agent.propType === 'plant') {
@@ -1011,24 +1106,24 @@
           `;
         } else if (agent.propType === 'board') {
           deskProp = `
-            <rect x="31" y="6" width="5" height="5" fill="#1e293b"/>
-            <rect x="32" y="7" width="3" height="3" fill="#38bdf8"/>
-            <rect x="32" y="8" width="2" height="1" fill="#f8fafc"/>
+            <rect x="31" y="6" width="5" height="5" fill="var(--svg-frame)"/>
+            <rect x="32" y="7" width="3" height="3" fill="var(--primary)"/>
+            <rect x="32" y="8" width="2" height="1" fill="var(--svg-screen-text)"/>
           `;
         } else {
           deskProp = `
-            <rect x="32" y="13" width="3" height="3" fill="#64748b"/>
+            <rect x="32" y="13" width="3" height="3" fill="var(--svg-prop)"/>
             <rect x="33" y="14" width="1" height="1" fill="${screenColor}"/>
           `;
         }
 
         return `
           <svg viewBox="0 0 38 24" class="desk-svg" shape-rendering="crispEdges" aria-hidden="true">
-            <rect x="0" y="22" width="38" height="2" fill="#1e293b" opacity="0.35"/>
-            <rect x="4" y="10" width="2" height="8" fill="#475569"/>
-            <rect x="5" y="17" width="6" height="2" fill="#475569"/>
-            <rect x="7" y="19" width="2" height="3" fill="#334155"/>
-            <rect x="5" y="21" width="6" height="1" fill="#334155"/>
+            <rect x="0" y="22" width="38" height="2" fill="var(--svg-floor-shadow)" opacity="0.35"/>
+            <rect x="4" y="10" width="2" height="8" fill="var(--svg-chair)"/>
+            <rect x="5" y="17" width="6" height="2" fill="var(--svg-chair)"/>
+            <rect x="7" y="19" width="2" height="3" fill="var(--svg-chair-dark)"/>
+            <rect x="5" y="21" width="6" height="1" fill="var(--svg-chair-dark)"/>
             <rect x="7" y="5" width="6" height="3" fill="${hair}"/>
             <rect x="7" y="7" width="2" height="3" fill="${hair}"/>
             <rect x="9" y="7" width="4" height="4" fill="#f1c27d"/>
@@ -1037,18 +1132,18 @@
             <rect x="7" y="11" width="6" height="6" fill="${shirt}"/>
             <rect x="12" y="13" width="4" height="2" fill="${shirt}"/>
             <rect x="16" y="14" width="2" height="1" fill="#f1c27d"/>
-            <rect x="9" y="17" width="4" height="2" fill="#1e293b"/>
-            <rect x="11" y="19" width="2" height="3" fill="#1e293b"/>
+            <rect x="9" y="17" width="4" height="2" fill="var(--svg-pants)"/>
+            <rect x="11" y="19" width="2" height="3" fill="var(--svg-pants)"/>
             <rect x="15" y="16" width="21" height="2" fill="#8b5e3c"/>
             <rect x="17" y="18" width="2" height="4" fill="#5c3d24"/>
             <rect x="33" y="18" width="2" height="4" fill="#5c3d24"/>
-            <rect x="17" y="15" width="4" height="1" fill="#94a3b8"/>
-            <rect x="22" y="7" width="8" height="7" fill="#334155"/>
+            <rect x="17" y="15" width="4" height="1" fill="var(--svg-keyboard)"/>
+            <rect x="22" y="7" width="8" height="7" fill="var(--svg-monitor)"/>
             <rect x="23" y="8" width="6" height="5" fill="${screenColor}" class="${isIdle ? '' : 'screen-live'}"/>
-            <rect x="24" y="9" width="4" height="1" fill="#f8fafc" opacity="0.85"/>
-            <rect x="24" y="11" width="3" height="1" fill="#f8fafc" opacity="0.7"/>
-            <rect x="25" y="14" width="2" height="2" fill="#475569"/>
-            <rect x="24" y="15" width="4" height="1" fill="#64748b"/>
+            <rect x="24" y="9" width="4" height="1" fill="var(--svg-screen-text)" opacity="0.85"/>
+            <rect x="24" y="11" width="3" height="1" fill="var(--svg-screen-text)" opacity="0.7"/>
+            <rect x="25" y="14" width="2" height="2" fill="var(--svg-chair)"/>
+            <rect x="24" y="15" width="4" height="1" fill="var(--svg-prop)"/>
             ${deskProp}
           </svg>
         `;
@@ -1467,15 +1562,15 @@
           <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:92px; display:block;" preserveAspectRatio="none">
             <defs>
               <linearGradient id="ctxGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="${safeAccent}" stop-opacity="0.32"/>
-                <stop offset="100%" stop-color="${safeAccent}" stop-opacity="0.02"/>
+                <stop offset="0%" style="stop-color:${safeAccent}; stop-opacity:0.32"/>
+                <stop offset="100%" style="stop-color:${safeAccent}; stop-opacity:0.02"/>
               </linearGradient>
             </defs>
-            <line x1="${padX}" y1="${padY}" x2="${W - padX}" y2="${padY}" stroke="var(--card-border)" stroke-dasharray="3 3" stroke-width="1"/>
-            <line x1="${padX}" y1="${H / 2}" x2="${W - padX}" y2="${H / 2}" stroke="var(--card-border)" stroke-dasharray="3 3" stroke-width="1"/>
+            <line x1="${padX}" y1="${padY}" x2="${W - padX}" y2="${padY}" stroke="var(--chart-grid)" stroke-dasharray="3 3" stroke-width="1"/>
+            <line x1="${padX}" y1="${H / 2}" x2="${W - padX}" y2="${H / 2}" stroke="var(--chart-grid)" stroke-dasharray="3 3" stroke-width="1"/>
             <path d="${areaPath}" fill="url(#ctxGrad)"/>
             <path d="${linePath}" fill="none" stroke="${safeAccent}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-            <circle cx="${last.x}" cy="${last.y}" r="3.5" fill="${safeAccent}"/>
+            <circle cx="${last.x}" cy="${last.y}" r="3.5" fill="${safeAccent}" stroke="var(--content)" stroke-width="1.5"/>
           </svg>
         `;
       }
