@@ -26,6 +26,8 @@ function createMockElement(id = '') {
     innerHTML: '',
     textContent: '',
     className: '',
+    hidden: false,
+    isConnected: true,
     style: {},
     dataset: {},
     attributes: {},
@@ -48,6 +50,10 @@ function createMockElement(id = '') {
       contains: (c) => classes.has(c),
     },
     setAttribute: (k, v) => { el.attributes[k] = String(v); },
+    getAttribute: (k) => (k in el.attributes ? el.attributes[k] : null),
+    removeAttribute: (k) => { delete el.attributes[k]; },
+    contains: (node) => node === el,
+    closest: (selector) => (selector === '[data-tip]' && el.dataset && el.dataset.tip ? el : null),
     getBoundingClientRect: () => ({ left: 10, top: 40, width: 100, height: 20, bottom: 60 }),
     addEventListener: (evt, fn) => {
       if (!listeners.has(evt)) listeners.set(evt, []);
@@ -95,7 +101,10 @@ function loadWebviewRuntime() {
         renderQuotaGuardCard,
         renderContextView,
         renderAll,
+        renderTipIcon,
+        renderTipTrigger,
         showTooltip,
+        hideTooltip,
         elTooltip,
         t,
       };
@@ -113,6 +122,7 @@ function loadWebviewRuntime() {
   const docListeners = new Map();
   const document = {
     documentElement: { lang: 'en' },
+    activeElement: null,
     body: {
       children: [],
       appendChild(node) { this.children.push(node); return node; },
@@ -124,8 +134,13 @@ function loadWebviewRuntime() {
       if (!docListeners.has(evt)) docListeners.set(evt, []);
       docListeners.get(evt).push(fn);
     },
+    dispatchEvent: (evt, payload = {}) => {
+      for (const fn of docListeners.get(evt) || []) fn(payload);
+    },
   };
 
+  let nextTimerId = 1;
+  const pendingTimers = new Map();
   const context = {
     document,
     window: {
@@ -136,6 +151,14 @@ function loadWebviewRuntime() {
     navigator: { language: 'en-US' },
     localStorage: { getItem: () => null, setItem: () => {} },
     URLSearchParams,
+    setTimeout: (fn) => {
+      const id = nextTimerId++;
+      pendingTimers.set(id, fn);
+      return id;
+    },
+    clearTimeout: (id) => {
+      pendingTimers.delete(id);
+    },
     setInterval: () => 0,
     clearInterval: () => {},
     fetch: async () => ({ ok: false }),
@@ -155,7 +178,12 @@ function loadWebviewRuntime() {
   context.globalThis = context;
 
   vm.runInNewContext(instrumented, context);
-  return { exports: context.__testExports, elements };
+  const flushTimers = () => {
+    const callbacks = [...pendingTimers.values()];
+    pendingTimers.clear();
+    for (const cb of callbacks) cb();
+  };
+  return { exports: context.__testExports, elements, document, flushTimers, pendingTimers };
 }
 
 const CANARY = '<span data-xss-canary="1">x</span>';
@@ -464,4 +492,142 @@ test('data-agent-id click binding and [data-tip] tooltip work with special chara
   exports.showTooltip(tipTarget);
   assert.equal(exports.elTooltip.textContent, tipTarget.dataset.tip);
   assert.equal(exports.elTooltip.innerHTML, '');
+});
+
+test('all 17 tooltip triggers render semantic buttons with aria-hidden tip icons and no tabindex="0"', () => {
+  const { exports, elements } = loadWebviewRuntime();
+  const fixture = buildAdversarialFixture();
+
+  exports.state.leadOrchId = fixture.orchId;
+  exports.state.selectedId = fixture.orchId;
+  exports.state.agents = fixture.agents;
+  exports.state.feed = fixture.feed;
+  exports.state.quotaGuard = fixture.quotaGuard;
+
+  // Render Context View (includes populated Quota Guard card = 8 context + 8 populated QG = 16 triggers)
+  exports.renderContextView();
+  const ctxHtml = elements.get('context-view').innerHTML;
+
+  // Render Quota Guard empty-stats branch (adds the 17th trigger template: QG title when stats is null)
+  exports.state.quotaGuard = { ...fixture.quotaGuard, stats: null };
+  const qgEmptyStatsHtml = exports.renderQuotaGuardCard(exports.t());
+
+  const combinedHtml = `${ctxHtml}\n${qgEmptyStatsHtml}`;
+
+  // Every [data-tip] element must be a <button type="button">
+  const dataTipMatches = [...combinedHtml.matchAll(/<([a-z0-9-]+)\b([^>]*\bdata-tip="[^"]*"[^>]*)>/gi)];
+  assert.equal(dataTipMatches.length, 18, 'Expected 16 triggers in populated Context+QG plus 2 in empty-stats QG');
+  for (const [, tag, attrs] of dataTipMatches) {
+    assert.equal(tag.toLowerCase(), 'button', `Expected <button> for [data-tip] trigger, got <${tag}>`);
+    assert.match(attrs, /\btype="button"/, 'Tooltip trigger button must specify type="button"');
+    assert.doesNotMatch(attrs, /\btabindex="0"/, 'Semantic button trigger must not carry redundant tabindex="0"');
+  }
+
+  // Zero non-semantic tabindex="0" triggers remain
+  assert.doesNotMatch(combinedHtml, /\btabindex="0"/, 'No tabindex="0" triggers should remain in Context or Quota Guard views');
+
+  // Every .tip-icon must have aria-hidden="true"
+  const tipIconMatches = [...combinedHtml.matchAll(/<span\b([^>]*\bclass="[^"]*\btip-icon\b[^"]*"[^>]*)>\?<\/span>/gi)];
+  assert.equal(tipIconMatches.length, 18, 'Expected a decorative ? icon for every rendered tooltip trigger');
+  for (const [, attrs] of tipIconMatches) {
+    assert.match(attrs, /\baria-hidden="true"/, 'Decorative .tip-icon must carry aria-hidden="true"');
+  }
+});
+
+test('shared tooltip controller manages hidden state, aria-describedby, Escape dismissal, hover persistence, and re-render cleanup', () => {
+  const { exports, elements, document, flushTimers, pendingTimers } = loadWebviewRuntime();
+  const { elTooltip, showTooltip, hideTooltip } = exports;
+
+  // 1. Inactive initial state: stable id, role="tooltip", hidden=true, empty text
+  assert.equal(elTooltip.id, 'agy-tooltip');
+  assert.equal(elTooltip.getAttribute('role'), 'tooltip');
+  assert.equal(elTooltip.hidden, true);
+  assert.equal(elTooltip.textContent, '');
+  assert.equal(elTooltip.classList.contains('visible'), false);
+
+  // 2. Focus trigger A -> opens tooltip, removes hidden, links aria-describedby
+  const triggerA = createMockElement('trigger-a');
+  triggerA.dataset.tip = 'Explains Cache Hit Rate';
+  document.activeElement = triggerA;
+  document.dispatchEvent('focusin', { target: triggerA });
+
+  assert.equal(elTooltip.hidden, false);
+  assert.equal(elTooltip.textContent, 'Explains Cache Hit Rate');
+  assert.equal(elTooltip.classList.contains('visible'), true);
+  assert.equal(triggerA.getAttribute('aria-describedby'), 'agy-tooltip');
+
+  // 3. Switching to trigger B clears aria-describedby on A and links B
+  const triggerB = createMockElement('trigger-b');
+  triggerB.dataset.tip = 'Explains Loop Brakes';
+  document.activeElement = triggerB;
+  showTooltip(triggerB);
+
+  assert.equal(triggerA.getAttribute('aria-describedby'), null);
+  assert.equal(triggerB.getAttribute('aria-describedby'), 'agy-tooltip');
+  assert.equal(elTooltip.textContent, 'Explains Loop Brakes');
+
+  // 4. Escape closes tooltip, restores hidden, clears text and aria-describedby, without moving focus
+  document.dispatchEvent('keydown', { key: 'Escape' });
+  assert.equal(elTooltip.hidden, true);
+  assert.equal(elTooltip.textContent, '');
+  assert.equal(elTooltip.classList.contains('visible'), false);
+  assert.equal(triggerB.getAttribute('aria-describedby'), null);
+  assert.equal(document.activeElement, triggerB, 'Escape must not move keyboard focus');
+
+  // 5. Pointer hover onto tooltip cancels hide timer; leaving both hides after delay
+  document.activeElement = null;
+  document.dispatchEvent('mouseover', { target: triggerA });
+  assert.equal(elTooltip.hidden, false);
+  assert.equal(triggerA.getAttribute('aria-describedby'), 'agy-tooltip');
+
+  // Pointer leaves trigger A into gap -> schedules hide timer (not immediately hidden)
+  const gapEl = createMockElement('gap');
+  document.dispatchEvent('mouseout', { target: triggerA, relatedTarget: gapEl });
+  document.dispatchEvent('mouseover', { target: gapEl });
+  assert.equal(elTooltip.hidden, false, 'Tooltip must remain open during grace period across gap');
+  assert.equal(pendingTimers.size, 1);
+
+  // Pointer enters tooltip -> cancels hide timer
+  elTooltip.dispatchEvent('mouseenter', { target: elTooltip });
+  assert.equal(pendingTimers.size, 0, 'Entering tooltip must cancel pending hide timer');
+  assert.equal(elTooltip.hidden, false);
+
+  // Pointer leaves tooltip to empty space -> schedules hide, then hides on timer fire
+  elTooltip.dispatchEvent('mouseleave', { target: elTooltip, relatedTarget: gapEl });
+  assert.equal(pendingTimers.size, 1);
+  flushTimers();
+  assert.equal(elTooltip.hidden, true);
+  assert.equal(elTooltip.textContent, '');
+  assert.equal(triggerA.getAttribute('aria-describedby'), null);
+
+  // 6. Re-rendering Context view detaches active trigger and cleans up tooltip cleanly
+  const fixture = buildAdversarialFixture();
+  exports.state.leadOrchId = fixture.orchId;
+  exports.state.selectedId = fixture.orchId;
+  exports.state.agents = fixture.agents;
+  exports.state.quotaGuard = fixture.quotaGuard;
+
+  showTooltip(triggerA);
+  triggerA.isConnected = false;
+  exports.renderContextView();
+  assert.equal(elTooltip.hidden, true);
+  assert.equal(elTooltip.textContent, '');
+  assert.equal(triggerA.getAttribute('aria-describedby'), null);
+
+  // Also clean up when activeTipEl is inside elContextView
+  const ctxEl = elements.get('context-view');
+  const origContains = ctxEl.contains;
+  triggerA.isConnected = true;
+  ctxEl.contains = (node) => node === triggerA;
+  showTooltip(triggerA);
+  assert.equal(elTooltip.hidden, false);
+  exports.renderContextView();
+  ctxEl.contains = origContains;
+  assert.equal(elTooltip.hidden, true);
+  assert.equal(elTooltip.textContent, '');
+  assert.equal(triggerA.getAttribute('aria-describedby'), null);
+
+  // Explicit hideTooltip idempotency
+  hideTooltip();
+  assert.equal(elTooltip.hidden, true);
 });

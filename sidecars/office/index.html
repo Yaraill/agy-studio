@@ -45,6 +45,12 @@
       color: inherit;
       padding: 0;
     }
+    .tip-trigger {
+      font-size: inherit;
+      font-weight: inherit;
+      line-height: inherit;
+      text-align: left;
+    }
     .wrap { max-width: 860px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
     .panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
     .panel-flush { background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
@@ -287,12 +293,23 @@
       transition: border-color 0.15s;
     }
     .ctx-metric-card[data-tip] { cursor: help; }
-    .ctx-metric-card[data-tip]:hover { border-color: var(--primary); }
+    .ctx-metric-card[data-tip]:hover,
+    .ctx-metric-card[data-tip]:focus-visible { border-color: var(--primary); }
     .has-tip {
       display: inline-flex;
       align-items: center;
       gap: 4px;
       cursor: help;
+    }
+    .tip-trigger:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+    .ctx-metric-card.tip-trigger:focus-visible { border-radius: 8px; }
+    .qg-budget-line.tip-trigger:focus-visible {
+      border-color: var(--primary);
+      border-radius: 6px;
     }
     .tip-icon {
       display: inline-flex;
@@ -310,7 +327,9 @@
       flex-shrink: 0;
     }
     .has-tip:hover .tip-icon,
-    .ctx-metric-card:hover .tip-icon {
+    .has-tip:focus-visible .tip-icon,
+    .ctx-metric-card:hover .tip-icon,
+    .ctx-metric-card:focus-visible .tip-icon {
       border-color: var(--primary);
       color: var(--primary);
       opacity: 1;
@@ -332,7 +351,11 @@
       transform: translateY(3px);
       transition: opacity 0.12s ease, transform 0.12s ease;
     }
+    .agy-tooltip[hidden] {
+      display: none;
+    }
     .agy-tooltip.visible {
+      pointer-events: auto;
       opacity: 1;
       transform: translateY(0);
     }
@@ -1445,6 +1468,17 @@
         `;
       }
 
+      function renderTipIcon() {
+        return '<span class="tip-icon" aria-hidden="true">?</span>';
+      }
+
+      function renderTipTrigger(tipText, contentHtml, opts = {}) {
+        const cls = ['tip-trigger', opts.className || 'has-tip'].filter(Boolean).join(' ');
+        const styleAttr = opts.style ? ` style="${escapeHtml(opts.style)}"` : '';
+        const iconHtml = opts.includeIcon === false ? '' : renderTipIcon();
+        return `<button type="button" class="${escapeHtml(cls)}"${styleAttr} data-tip="${escapeHtml(tipText)}">${contentHtml}${iconHtml}</button>`;
+      }
+
       function renderQuotaGuardCard(d) {
         const qg = state.quotaGuard;
         if (!qg || (!qg.installed && !qg.hasStats)) {
@@ -1465,7 +1499,11 @@
         if (dailyBudget > 0) budgetParts.push(`${fmtCompactNum(dailyBudget)}${d.qgPerDay}`);
         if (weeklyBudget > 0) budgetParts.push(`${fmtCompactNum(weeklyBudget)}${d.qgPerWeek}`);
         const budgetLineHtml = budgetParts.length > 0
-          ? `<div class="qg-budget-line mono has-tip" tabindex="0" data-tip="${escapeHtml(d.qgTipBudget)}">${escapeHtml(d.qgLocalBudgetPrefix)} <strong>${escapeHtml(budgetParts.join(' · '))}</strong><span class="tip-icon">?</span></div>`
+          ? renderTipTrigger(
+              d.qgTipBudget,
+              `${escapeHtml(d.qgLocalBudgetPrefix)} <strong>${escapeHtml(budgetParts.join(' · '))}</strong>`,
+              { className: 'qg-budget-line mono has-tip' }
+            )
           : '';
 
         const s = qg.stats;
@@ -1474,7 +1512,7 @@
             <div class="sub-box" style="gap: 6px;">
               <div class="row-between">
                 <div class="row-center">
-                  <span class="title has-tip" tabindex="0" data-tip="${escapeHtml(d.qgTipCard)}">${escapeHtml(d.qgTitle)}<span class="tip-icon">?</span></span>
+                  ${renderTipTrigger(d.qgTipCard, escapeHtml(d.qgTitle), { className: 'title has-tip' })}
                   ${versionBadge}
                 </div>
                 <span class="qg-mode-badge ${modeClass} mono">${escapeHtml(modeWord)}${escapeHtml(profilePart)}</span>
@@ -1505,10 +1543,18 @@
         if (sg.enabled || searchObs > 0 || searchBlk > 0) {
           const searchLabel = showSearchBlk ? d.qgSearchBlk(searchBlk) : d.qgSearchObs(searchObs);
           const searchCol = (showSearchBlk ? searchBlk : searchObs) > 0 ? 'var(--foreground)' : 'var(--muted-foreground)';
-          metaChips.push(`<span class="has-tip mono" tabindex="0" style="color:${searchCol};" data-tip="${escapeHtml(d.qgTipSearch(searchIsObs, searchObs, searchBlk))}">${escapeHtml(searchLabel)}<span class="tip-icon">?</span></span>`);
+          metaChips.push(renderTipTrigger(
+            d.qgTipSearch(searchIsObs, searchObs, searchBlk),
+            escapeHtml(searchLabel),
+            { className: 'has-tip mono', style: `color:${searchCol};` }
+          ));
         }
         if (idleColdWarnings > 0) {
-          metaChips.push(`<span class="has-tip mono" tabindex="0" style="color:var(--warning);" data-tip="${escapeHtml(d.qgTipIdleCold(Number(th.idleColdCacheWarnMinutes) || 0))}">${escapeHtml(d.qgIdleCold(idleColdWarnings))}<span class="tip-icon">?</span></span>`);
+          metaChips.push(renderTipTrigger(
+            d.qgTipIdleCold(Number(th.idleColdCacheWarnMinutes) || 0),
+            escapeHtml(d.qgIdleCold(idleColdWarnings)),
+            { className: 'has-tip mono', style: 'color:var(--warning);' }
+          ));
         }
         const metaStripHtml = metaChips.length > 0 ? `<div class="qg-meta-strip">${metaChips.join('')}</div>` : '';
 
@@ -1522,29 +1568,33 @@
           <div class="sub-box" style="gap: 8px;">
             <div class="row-between">
               <div class="row-center">
-                <span class="title has-tip" tabindex="0" data-tip="${escapeHtml(d.qgTipCard)}">${escapeHtml(d.qgTitle)}<span class="tip-icon">?</span></span>
+                ${renderTipTrigger(d.qgTipCard, escapeHtml(d.qgTitle), { className: 'title has-tip' })}
                 ${versionBadge}
               </div>
               <span class="qg-mode-badge ${modeClass} mono">${escapeHtml(modeWord)}${escapeHtml(profilePart)}</span>
             </div>
 
             <div class="ctx-metrics">
-              <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.qgTipDup(showObsReads, dupEstLabel))}">
-                <span class="muted has-tip" style="font-size:11px;">${escapeHtml(dupLabel)}<span class="tip-icon">?</span></span>
-                <span class="mono" style="font-size:14px; font-weight:600; color:${dupCount > 0 ? 'var(--success)' : 'var(--foreground)'};">${escapeHtml(dupCount)}${dupEstLabel ? ` <span class="muted" style="font-size:10.5px; font-weight:500;">~${escapeHtml(dupEstLabel)}</span>` : ''}</span>
-              </div>
-              <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.qgTipCtxWarn(Number(s.contextWarnings) || 0, Number(s.sessionBudgetWarnings) || 0, idleColdWarnings))}">
-                <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.qgCtxWarn)}<span class="tip-icon">?</span></span>
-                <span class="mono" style="font-size:14px; font-weight:600; color:${ctxBudgetTotal > 0 ? 'var(--warning)' : 'var(--foreground)'};">${escapeHtml(ctxBudgetTotal)}</span>
-              </div>
-              <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.qgTipSwap)}">
-                <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.qgSwapAlerts)}<span class="tip-icon">?</span></span>
-                <span class="mono" style="font-size:14px; font-weight:600; color:${swapAlerts > 0 ? 'var(--warning)' : 'var(--foreground)'};">${escapeHtml(swapAlerts)}</span>
-              </div>
-              <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.qgTipLoop(Number(s.loopWarnings) || 0, loopTerms))}">
-                <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.qgLoopBrakes)}<span class="tip-icon">?</span></span>
-                <span class="mono" style="font-size:14px; font-weight:600; color:${loopTotal > 0 ? 'var(--error)' : 'var(--foreground)'};">${escapeHtml(loopTotal)}</span>
-              </div>
+              ${renderTipTrigger(
+                d.qgTipDup(showObsReads, dupEstLabel),
+                `<span class="muted has-tip" style="font-size:11px;">${escapeHtml(dupLabel)}${renderTipIcon()}</span><span class="mono" style="font-size:14px; font-weight:600; color:${dupCount > 0 ? 'var(--success)' : 'var(--foreground)'};">${escapeHtml(dupCount)}${dupEstLabel ? ` <span class="muted" style="font-size:10.5px; font-weight:500;">~${escapeHtml(dupEstLabel)}</span>` : ''}</span>`,
+                { className: 'ctx-metric-card', includeIcon: false }
+              )}
+              ${renderTipTrigger(
+                d.qgTipCtxWarn(Number(s.contextWarnings) || 0, Number(s.sessionBudgetWarnings) || 0, idleColdWarnings),
+                `<span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.qgCtxWarn)}${renderTipIcon()}</span><span class="mono" style="font-size:14px; font-weight:600; color:${ctxBudgetTotal > 0 ? 'var(--warning)' : 'var(--foreground)'};">${escapeHtml(ctxBudgetTotal)}</span>`,
+                { className: 'ctx-metric-card', includeIcon: false }
+              )}
+              ${renderTipTrigger(
+                d.qgTipSwap,
+                `<span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.qgSwapAlerts)}${renderTipIcon()}</span><span class="mono" style="font-size:14px; font-weight:600; color:${swapAlerts > 0 ? 'var(--warning)' : 'var(--foreground)'};">${escapeHtml(swapAlerts)}</span>`,
+                { className: 'ctx-metric-card', includeIcon: false }
+              )}
+              ${renderTipTrigger(
+                d.qgTipLoop(Number(s.loopWarnings) || 0, loopTerms),
+                `<span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.qgLoopBrakes)}${renderTipIcon()}</span><span class="mono" style="font-size:14px; font-weight:600; color:${loopTotal > 0 ? 'var(--error)' : 'var(--foreground)'};">${escapeHtml(loopTotal)}</span>`,
+                { className: 'ctx-metric-card', includeIcon: false }
+              )}
             </div>
 
             ${metaStripHtml}
@@ -1559,6 +1609,9 @@
       }
 
       function renderContextView() {
+        if (activeTipEl && (activeTipEl.isConnected === false || (typeof elContextView.contains === 'function' && elContextView.contains(activeTipEl)))) {
+          hideTooltip();
+        }
         const d = t();
         const qgHtml = renderQuotaGuardCard(d);
         const agent = getContextTargetAgent();
@@ -1581,7 +1634,11 @@
           ? `
             <div class="ctx-swap-strip">
               <div class="row-center" style="gap: 5px;">
-                <span class="muted has-tip" tabindex="0" data-tip="${escapeHtml(d.ctxTipSwaps(cw.lastSwap.from, cw.lastSwap.to, cw.lastSwap.time, swapKind))}">${escapeHtml(d.ctxSwapsLabel(cw.swapCount))}<span class="tip-icon">?</span></span>
+                ${renderTipTrigger(
+                  d.ctxTipSwaps(cw.lastSwap.from, cw.lastSwap.to, cw.lastSwap.time, swapKind),
+                  escapeHtml(d.ctxSwapsLabel(cw.swapCount)),
+                  { className: 'muted has-tip' }
+                )}
                 <span class="badge mono" style="font-size:10.5px; padding:1px 6px;">${escapeHtml(swapKindTag)}</span>
               </div>
               <span class="mono" style="font-weight:600; color:${cw.lastSwap.cacheHitRate < 35 ? 'var(--warning)' : 'var(--muted-foreground)'};">${escapeHtml(d.ctxLastSwapHit(cw.lastSwap.cacheHitRate))}</span>
@@ -1611,7 +1668,7 @@
           <div class="sub-box" style="gap: 8px;">
             <div class="row-between">
               <div class="row-center">
-                <span class="title has-tip" tabindex="0" data-tip="${escapeHtml(d.ctxTipWindow)}">${escapeHtml(d.ctxTitle)}<span class="tip-icon">?</span></span>
+                ${renderTipTrigger(d.ctxTipWindow, escapeHtml(d.ctxTitle), { className: 'title has-tip' })}
                 <span class="badge">${escapeHtml(agent.name)}</span>
               </div>
               <span class="badge mono">${escapeHtml(agent.modelBadge)}</span>
@@ -1629,27 +1686,31 @@
           ${warnBanner}
 
           <div class="ctx-metrics">
-            <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.ctxTipCacheHit)}">
-              <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.ctxCacheHit)}<span class="tip-icon">?</span></span>
-              <span class="mono" style="font-size:14px; font-weight:600; color:var(--success);">${escapeHtml(cw.cacheHitRate)}%</span>
-            </div>
-            <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.ctxTipCacheRead)}">
-              <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.ctxCacheRead)}<span class="tip-icon">?</span></span>
-              <span class="mono" style="font-size:14px; font-weight:600;">${escapeHtml(fmtCompactNum(cw.lastCacheRead))}</span>
-            </div>
-            <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.ctxTipFreshIn)}">
-              <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.ctxFreshIn)}<span class="tip-icon">?</span></span>
-              <span class="mono" style="font-size:14px; font-weight:600;">${escapeHtml(fmtCompactNum(cw.lastInput))}</span>
-            </div>
-            <div class="ctx-metric-card" tabindex="0" data-tip="${escapeHtml(d.ctxTipLastOut)}">
-              <span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.ctxLastOut)}<span class="tip-icon">?</span></span>
-              <span class="mono" style="font-size:14px; font-weight:600;">${escapeHtml(fmtCompactNum(cw.lastOutput))}</span>
-            </div>
+            ${renderTipTrigger(
+              d.ctxTipCacheHit,
+              `<span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.ctxCacheHit)}${renderTipIcon()}</span><span class="mono" style="font-size:14px; font-weight:600; color:var(--success);">${escapeHtml(cw.cacheHitRate)}%</span>`,
+              { className: 'ctx-metric-card', includeIcon: false }
+            )}
+            ${renderTipTrigger(
+              d.ctxTipCacheRead,
+              `<span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.ctxCacheRead)}${renderTipIcon()}</span><span class="mono" style="font-size:14px; font-weight:600;">${escapeHtml(fmtCompactNum(cw.lastCacheRead))}</span>`,
+              { className: 'ctx-metric-card', includeIcon: false }
+            )}
+            ${renderTipTrigger(
+              d.ctxTipFreshIn,
+              `<span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.ctxFreshIn)}${renderTipIcon()}</span><span class="mono" style="font-size:14px; font-weight:600;">${escapeHtml(fmtCompactNum(cw.lastInput))}</span>`,
+              { className: 'ctx-metric-card', includeIcon: false }
+            )}
+            ${renderTipTrigger(
+              d.ctxTipLastOut,
+              `<span class="muted has-tip" style="font-size:11px;">${escapeHtml(d.ctxLastOut)}${renderTipIcon()}</span><span class="mono" style="font-size:14px; font-weight:600;">${escapeHtml(fmtCompactNum(cw.lastOutput))}</span>`,
+              { className: 'ctx-metric-card', includeIcon: false }
+            )}
           </div>
 
           <div class="sub-box" style="gap: 6px;">
             <div class="row-between" style="font-size:12px;">
-              <span class="muted has-tip" tabindex="0" style="font-weight:500;" data-tip="${escapeHtml(d.ctxTipTimeline)}">${escapeHtml(d.ctxTimeline)}<span class="tip-icon">?</span></span>
+              ${renderTipTrigger(d.ctxTipTimeline, escapeHtml(d.ctxTimeline), { className: 'muted has-tip', style: 'font-weight:500;' })}
               <span class="mono muted">${escapeHtml(d.ctxTurns(cw.totalTurns))}</span>
             </div>
             ${buildTimelineChartSVG(cw.timeline, cw.limit, barCol)}
@@ -1657,7 +1718,7 @@
 
           <div style="display:flex; flex-direction:column; gap:6px;">
             <div class="muted" style="font-size:12px; font-weight:500;">
-              <span class="has-tip" tabindex="0" data-tip="${escapeHtml(d.ctxTipSpikes)}">${escapeHtml(d.ctxTopSpikes)}<span class="tip-icon">?</span></span>
+              ${renderTipTrigger(d.ctxTipSpikes, escapeHtml(d.ctxTopSpikes), { className: 'has-tip' })}
             </div>
             ${spikesHtml}
           </div>
@@ -1667,6 +1728,7 @@
       }
 
       function renderAll() {
+        if (activeTipEl && state.view !== 'context') hideTooltip();
         renderHeader();
         if (state.view === 'studio') renderStudioView();
         else if (state.view === 'map') renderMapView();
@@ -1825,22 +1887,58 @@
       });
 
       // Lightweight viewport-clamped hover/focus tooltip for [data-tip] elements
+      const TOOLTIP_ID = 'agy-tooltip';
+      const TOOLTIP_HIDE_DELAY_MS = 150;
       const elTooltip = document.createElement('div');
+      elTooltip.id = TOOLTIP_ID;
       elTooltip.className = 'agy-tooltip';
       elTooltip.setAttribute('role', 'tooltip');
+      elTooltip.hidden = true;
       document.body.appendChild(elTooltip);
       let activeTipEl = null;
+      let hideTipTimer = null;
+
+      function cancelHideTooltip() {
+        if (hideTipTimer !== null) {
+          clearTimeout(hideTipTimer);
+          hideTipTimer = null;
+        }
+      }
 
       function hideTooltip() {
-        activeTipEl = null;
+        cancelHideTooltip();
+        if (activeTipEl) {
+          if (typeof activeTipEl.removeAttribute === 'function') {
+            activeTipEl.removeAttribute('aria-describedby');
+          }
+          activeTipEl = null;
+        }
         elTooltip.classList.remove('visible');
+        elTooltip.textContent = '';
+        elTooltip.hidden = true;
+      }
+
+      function scheduleHideTooltip() {
+        cancelHideTooltip();
+        hideTipTimer = setTimeout(() => {
+          hideTipTimer = null;
+          hideTooltip();
+        }, TOOLTIP_HIDE_DELAY_MS);
       }
 
       function showTooltip(target) {
+        cancelHideTooltip();
         const text = target && target.dataset ? target.dataset.tip : '';
         if (!text) { hideTooltip(); return; }
+        if (activeTipEl && activeTipEl !== target && typeof activeTipEl.removeAttribute === 'function') {
+          activeTipEl.removeAttribute('aria-describedby');
+        }
         activeTipEl = target;
         elTooltip.textContent = text;
+        elTooltip.hidden = false;
+        if (typeof target.setAttribute === 'function') {
+          target.setAttribute('aria-describedby', TOOLTIP_ID);
+        }
         elTooltip.style.left = '0px';
         elTooltip.style.top = '0px';
         elTooltip.classList.add('visible');
@@ -1857,21 +1955,55 @@
         elTooltip.style.top = `${Math.round(top)}px`;
       }
 
+      elTooltip.addEventListener('mouseenter', cancelHideTooltip);
+      elTooltip.addEventListener('mouseover', cancelHideTooltip);
+      elTooltip.addEventListener('mouseleave', (e) => {
+        if (!activeTipEl) return;
+        const next = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest('[data-tip]') : null;
+        if (next === activeTipEl) return;
+        if (document.activeElement === activeTipEl) return;
+        scheduleHideTooltip();
+      });
+
       document.addEventListener('mouseover', (e) => {
+        if (e.target === elTooltip || (typeof elTooltip.contains === 'function' && elTooltip.contains(e.target))) {
+          cancelHideTooltip();
+          return;
+        }
         const target = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
-        if (target) showTooltip(target);
-        else if (activeTipEl) hideTooltip();
+        if (target) {
+          showTooltip(target);
+        } else if (activeTipEl && document.activeElement !== activeTipEl) {
+          scheduleHideTooltip();
+        }
       });
       document.addEventListener('mouseout', (e) => {
         if (!activeTipEl) return;
-        const next = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest('[data-tip]') : null;
-        if (next !== activeTipEl) hideTooltip();
+        const rel = e.relatedTarget;
+        if (rel === elTooltip || (typeof elTooltip.contains === 'function' && elTooltip.contains(rel))) return;
+        const next = rel && rel.closest ? rel.closest('[data-tip]') : null;
+        if (next === activeTipEl) return;
+        if (document.activeElement === activeTipEl) return;
+        scheduleHideTooltip();
       });
       document.addEventListener('focusin', (e) => {
         const target = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
         if (target) showTooltip(target);
       });
-      document.addEventListener('focusout', () => hideTooltip());
+      document.addEventListener('focusout', (e) => {
+        if (!activeTipEl) return;
+        const next = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest('[data-tip]') : null;
+        if (next !== activeTipEl) hideTooltip();
+      });
+      document.addEventListener('click', (e) => {
+        const target = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+        if (target) showTooltip(target);
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && activeTipEl) {
+          hideTooltip();
+        }
+      });
       window.addEventListener('scroll', hideTooltip, true);
 
       setInterval(() => pollLiveState(false), 1800);
