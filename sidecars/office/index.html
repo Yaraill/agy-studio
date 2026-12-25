@@ -45,6 +45,11 @@
       color: inherit;
       padding: 0;
     }
+    h1, h2, h3 {
+      margin: 0;
+      font-size: inherit;
+      font-weight: inherit;
+    }
     .wrap { max-width: 860px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
     .panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
     .panel-flush { background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
@@ -239,6 +244,17 @@
       border-color: var(--primary);
     }
     .hidden { display: none !important; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
     @keyframes pulseSoft { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
     @keyframes screenFlicker { 0%, 100% { opacity: 0.95; } 50% { opacity: 0.65; } }
     @keyframes steamRise { 0%, 100% { transform: translateY(0px); opacity: 0.85; } 50% { transform: translateY(-2px); opacity: 0.35; } }
@@ -401,24 +417,24 @@
       <div class="row-between">
         <div class="row-center">
           <span id="live-indicator" class="dot pulse-soft" style="background: var(--success);"></span>
-          <span class="title">AGY Studio</span>
+          <h1 class="title">AGY Studio</h1>
           <span id="mode-pill" class="badge mono">LIVE</span>
           <button id="ctx-pill" type="button" class="ctx-pill-btn mono hidden">Ctx —</button>
         </div>
 
         <div class="row-center" style="gap: 6px; flex-wrap: wrap;">
-          <div class="seg-group" title="Scope">
-            <button id="btn-scope-current" type="button" class="seg-btn active">This Chat</button>
-            <button id="btn-scope-all" type="button" class="seg-btn">All</button>
+          <div id="scope-group" class="seg-group" role="group" aria-label="Chat scope" title="Chat scope">
+            <button id="btn-scope-current" type="button" class="seg-btn active" aria-pressed="true">This Chat</button>
+            <button id="btn-scope-all" type="button" class="seg-btn" aria-pressed="false">All</button>
           </div>
-          <div class="seg-group">
-            <button id="btn-view-studio" type="button" class="seg-btn active">Studio</button>
-            <button id="btn-view-map" type="button" class="seg-btn">Map</button>
-            <button id="btn-view-context" type="button" class="seg-btn">Context</button>
+          <div id="view-tablist" class="seg-group" role="tablist" aria-label="Workspace views">
+            <button id="btn-view-studio" type="button" role="tab" aria-selected="true" aria-controls="studio-view" tabindex="0" class="seg-btn active">Studio</button>
+            <button id="btn-view-map" type="button" role="tab" aria-selected="false" aria-controls="map-view" tabindex="-1" class="seg-btn">Map</button>
+            <button id="btn-view-context" type="button" role="tab" aria-selected="false" aria-controls="context-view" tabindex="-1" class="seg-btn">Context</button>
           </div>
-          <div class="seg-group" title="Language">
-            <button id="btn-lang-en" type="button" class="seg-btn">EN</button>
-            <button id="btn-lang-tr" type="button" class="seg-btn">TR</button>
+          <div id="lang-group" class="seg-group" role="group" aria-label="Language" title="Language">
+            <button id="btn-lang-en" type="button" class="seg-btn" aria-pressed="true">EN</button>
+            <button id="btn-lang-tr" type="button" class="seg-btn" aria-pressed="false">TR</button>
           </div>
         </div>
       </div>
@@ -444,38 +460,38 @@
       </div>
 
       <!-- Category Filters -->
-      <nav id="filter-bar" class="filter-nav divider-top">
-        <button type="button" data-filter="all" class="filter-tab active">All</button>
-        <button type="button" data-filter="orchestrator" class="filter-tab">Orchestrator</button>
-        <button type="button" data-filter="swarm" class="filter-tab">Swarm</button>
-        <button type="button" data-filter="cli" class="filter-tab">External CLI</button>
-        <button type="button" data-filter="idle" class="filter-tab">Idle</button>
+      <nav id="filter-bar" class="filter-nav divider-top" aria-label="Agent category filters">
+        <button type="button" data-filter="all" class="filter-tab active" aria-pressed="true">All</button>
+        <button type="button" data-filter="orchestrator" class="filter-tab" aria-pressed="false">Orchestrator</button>
+        <button type="button" data-filter="swarm" class="filter-tab" aria-pressed="false">Swarm</button>
+        <button type="button" data-filter="cli" class="filter-tab" aria-pressed="false">External CLI</button>
+        <button type="button" data-filter="idle" class="filter-tab" aria-pressed="false">Idle</button>
       </nav>
     </header>
 
     <!-- 2. MAIN STAGE -->
-    <main class="panel">
-      <div id="studio-view" style="display:flex; flex-direction:column; gap:10px;"></div>
-      <div id="map-view" class="hidden" style="display:flex; flex-direction:column; gap:10px;"></div>
-      <div id="context-view" class="hidden" style="display:flex; flex-direction:column; gap:10px;"></div>
+    <main id="main-stage" class="panel">
+      <div id="studio-view" role="tabpanel" aria-labelledby="btn-view-studio" style="display:flex; flex-direction:column; gap:10px;"></div>
+      <div id="map-view" role="tabpanel" aria-labelledby="btn-view-map" class="hidden" style="display:flex; flex-direction:column; gap:10px;"></div>
+      <div id="context-view" role="tabpanel" aria-labelledby="btn-view-context" class="hidden" style="display:flex; flex-direction:column; gap:10px;"></div>
     </main>
 
     <!-- 3. BOTTOM PANEL -->
-    <section class="panel-flush">
+    <section id="inspector-section" class="panel-flush" aria-label="Agent inspector and live feed">
       <div class="row-between" style="padding: 8px 12px; background: var(--content); border-bottom: 1px solid var(--card-border);">
-        <div class="row-center" style="gap: 4px;">
-          <button id="tab-selected" type="button" class="seg-btn active">Selected Agent</button>
-          <button id="tab-feed" type="button" class="seg-btn">Live Feed</button>
+        <div id="inspector-tablist" class="row-center" role="tablist" aria-label="Inspector panels" style="gap: 4px;">
+          <button id="tab-selected" type="button" role="tab" aria-selected="true" aria-controls="panel-selected" tabindex="0" class="seg-btn active">Selected Agent</button>
+          <button id="tab-feed" type="button" role="tab" aria-selected="false" aria-controls="panel-feed" tabindex="-1" class="seg-btn">Live Feed</button>
         </div>
         <span id="total-tokens-badge" class="mono muted" style="font-size: 12px;">Total: —</span>
       </div>
 
       <!-- Tab 1: Selected Agent -->
-      <div id="panel-selected" style="padding: 12px; display:flex; flex-direction:column; gap:10px;">
+      <div id="panel-selected" role="tabpanel" aria-labelledby="tab-selected" style="padding: 12px; display:flex; flex-direction:column; gap:10px;">
         <div class="row-between">
           <div class="row-center">
             <span id="insp-dot" class="dot" style="background: var(--primary);"></span>
-            <span id="insp-name" class="title truncate">-</span>
+            <h2 id="insp-name" class="title truncate">-</h2>
             <span id="insp-status-badge" class="badge">-</span>
             <span id="insp-provider" class="badge">-</span>
           </div>
@@ -489,7 +505,7 @@
 
         <div class="sub-box">
           <div class="row-between" style="font-size: 12px;">
-            <span id="lbl-what-doing" class="muted" style="font-weight: 500;">Current activity</span>
+            <h3 id="lbl-what-doing" class="muted" style="font-weight: 500;">Current activity</h3>
             <span id="insp-ownership" class="mono muted">-</span>
           </div>
           <div id="insp-human-summary" style="font-weight: 600; font-size: 13px;">-</div>
@@ -497,20 +513,20 @@
         </div>
 
         <div class="sub-box">
-          <div id="lbl-thinking" class="muted" style="font-size: 12px; font-weight: 500;">Reasoning &amp; Context</div>
+          <h3 id="lbl-thinking" class="muted" style="font-size: 12px; font-weight: 500;">Reasoning &amp; Context</h3>
           <div id="insp-thinking" style="font-size: 12px;">-</div>
         </div>
 
         <div style="display:flex; flex-direction:column; gap:4px;">
-          <div id="lbl-recent-steps" class="muted" style="font-size: 12px; font-weight: 500;">Recent steps</div>
+          <h3 id="lbl-recent-steps" class="muted" style="font-size: 12px; font-weight: 500;">Recent steps</h3>
           <div id="insp-history" style="display:flex; flex-direction:column; gap:4px;"></div>
         </div>
       </div>
 
       <!-- Tab 2: Live Event Feed -->
-      <div id="panel-feed" class="hidden" style="padding: 12px; display:flex; flex-direction:column; gap:6px;">
+      <div id="panel-feed" role="tabpanel" aria-labelledby="tab-feed" class="hidden" style="padding: 12px; display:flex; flex-direction:column; gap:6px;">
         <div class="row-between muted" style="font-size: 12px;">
-          <span id="lbl-feed-title">Recent actions across agents</span>
+          <h2 id="lbl-feed-title">Recent actions across agents</h2>
           <span id="lbl-feed-hint">Click a row to inspect</span>
         </div>
         <div id="live-feed" style="display:flex; flex-direction:column; gap:6px;"></div>
@@ -518,17 +534,19 @@
     </section>
 
     <!-- 4. DATA SOURCE & DEMO DRAWER -->
-    <details class="sub-box" style="border-style: dashed;">
-      <summary class="row-between muted" style="cursor: pointer; user-select: none; font-size: 12px; font-weight: 500;">
-        <span id="lbl-drawer-title">Data Source &amp; Demo Tools</span>
-        <span id="demo-status-label" class="mono">Live JSONL connected</span>
-      </summary>
-      <div class="row-center divider-top" style="flex-wrap: wrap; margin-top: 8px;">
-        <button id="cmd-toggle-source" type="button" class="btn-action primary">Switch to Demo</button>
-        <button id="cmd-refresh-now" type="button" class="btn-action">Refresh Now</button>
-        <button id="cmd-swarm" type="button" class="btn-action hidden">+6 Swarm Workers</button>
-      </div>
-    </details>
+    <aside id="tools-landmark" aria-label="Data source and demo tools">
+      <details class="sub-box" style="border-style: dashed;">
+        <summary class="row-between muted" style="cursor: pointer; user-select: none; font-size: 12px; font-weight: 500;">
+          <span id="lbl-drawer-title">Data Source &amp; Demo Tools</span>
+          <span id="demo-status-label" class="mono">Live JSONL connected</span>
+        </summary>
+        <div class="row-center divider-top" style="flex-wrap: wrap; margin-top: 8px;">
+          <button id="cmd-toggle-source" type="button" class="btn-action primary">Switch to Demo</button>
+          <button id="cmd-refresh-now" type="button" class="btn-action">Refresh Now</button>
+          <button id="cmd-swarm" type="button" class="btn-action hidden">+6 Swarm Workers</button>
+        </div>
+      </details>
+    </aside>
 
   </div>
 
@@ -652,6 +670,13 @@
           qgTipSwap: 'Heavy uncached token alerts triggered right after Orchestrator model switches.',
           qgTipLoop: (warn, term) => `Repeated failure loop warnings (${warn}) & hard loop stops (${term}).`,
           qgOptionalHint: 'Tip: Pair with antigravity-quota-guard for duplicate-read & swap protection.',
+          ariaScopeGroup: 'Chat scope',
+          ariaViewTabs: 'Workspace views',
+          ariaLangGroup: 'Language',
+          ariaFilterNav: 'Agent category filters',
+          ariaInspectorRegion: 'Agent inspector and live feed',
+          ariaInspectorTabs: 'Inspector panels',
+          ariaDrawerLandmark: 'Data source and demo tools',
         },
         tr: {
           livePill: 'CANLI JSONL',
@@ -768,6 +793,13 @@
           qgTipSwap: 'Orchestrator model değişimi sonrası tetiklenen yüksek cache-miss uyarıları.',
           qgTipLoop: (warn, term) => `Tekrarlayan hata döngüsü uyarıları (${warn}) ve sert frenler (${term}).`,
           qgOptionalHint: 'İpucu: Tekrarlı okuma ve model geçişi koruması için antigravity-quota-guard ile birlikte kullanabilirsin.',
+          ariaScopeGroup: 'Sohbet kapsamı',
+          ariaViewTabs: 'Çalışma alanı görünümleri',
+          ariaLangGroup: 'Dil',
+          ariaFilterNav: 'Ajan kategori filtreleri',
+          ariaInspectorRegion: 'Ajan inceleyici ve canlı akış',
+          ariaInspectorTabs: 'İnceleyici sekmeleri',
+          ariaDrawerLandmark: 'Veri kaynağı ve demo araçları',
         },
       };
 
@@ -855,8 +887,68 @@
       const elCmdRefreshNow = $('cmd-refresh-now');
       const elCmdSwarm = $('cmd-swarm');
       const elDemoStatusLabel = $('demo-status-label');
+      const elScopeGroup = $('scope-group');
+      const elViewTablist = $('view-tablist');
+      const elLangGroup = $('lang-group');
+      const elFilterBar = $('filter-bar');
+      const elMainStage = $('main-stage');
+      const elInspectorSection = $('inspector-section');
+      const elInspectorTablist = $('inspector-tablist');
+      const elToolsLandmark = $('tools-landmark');
 
       function t() { return I18N[state.lang] || I18N.en; }
+
+      function syncToggleGroup(entries, activeClass = 'active') {
+        for (const [el, active] of entries) {
+          if (!el) continue;
+          const isActive = Boolean(active);
+          el.classList.toggle(activeClass, isActive);
+          el.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+        }
+      }
+
+      function syncTablist(items) {
+        for (const { tab, panel, active } of items) {
+          const isActive = Boolean(active);
+          if (tab) {
+            tab.classList.toggle('active', isActive);
+            tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
+            tab.setAttribute('tabindex', isActive ? '0' : '-1');
+          }
+          if (panel) {
+            panel.classList.toggle('hidden', !isActive);
+          }
+        }
+      }
+
+      function bindTablistKeyboard(tabs, onActivate) {
+        tabs.forEach((tab, idx) => {
+          if (!tab) return;
+          tab.addEventListener('keydown', (e) => {
+            let nextIdx = -1;
+            if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+            else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+            else if (e.key === 'Home') nextIdx = 0;
+            else if (e.key === 'End') nextIdx = tabs.length - 1;
+            else return;
+
+            if (typeof e.preventDefault === 'function') e.preventDefault();
+            onActivate(nextIdx, tabs[nextIdx]);
+            if (tabs[nextIdx] && typeof tabs[nextIdx].focus === 'function') {
+              tabs[nextIdx].focus();
+            }
+          });
+        });
+      }
+
+      function syncSelectionAttrs(container, selectedId) {
+        if (!container || typeof container.querySelectorAll !== 'function') return;
+        container.querySelectorAll('[data-agent-id]').forEach((el) => {
+          const isSel = el.dataset.agentId === selectedId;
+          el.classList.toggle('selected', isSel);
+          el.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+        });
+      }
 
       function escapeHtml(value) {
         return String(value ?? '')
@@ -1048,23 +1140,35 @@
         $('lbl-drawer-title').textContent = d.drawerTitle;
         elBtnJumpConv.textContent = d.jumpChat;
 
+        elScopeGroup.setAttribute('aria-label', d.ariaScopeGroup);
+        elScopeGroup.setAttribute('title', d.ariaScopeGroup);
+        elViewTablist.setAttribute('aria-label', d.ariaViewTabs);
+        elLangGroup.setAttribute('aria-label', d.ariaLangGroup);
+        elLangGroup.setAttribute('title', d.ariaLangGroup);
+        elFilterBar.setAttribute('aria-label', d.ariaFilterNav);
+        elInspectorSection.setAttribute('aria-label', d.ariaInspectorRegion);
+        elInspectorTablist.setAttribute('aria-label', d.ariaInspectorTabs);
+        elToolsLandmark.setAttribute('aria-label', d.ariaDrawerLandmark);
+
         elBtnScopeCurrent.textContent = d.thisChat;
         elBtnScopeAll.textContent = d.allChats;
         elBtnStudio.textContent = d.studio;
         elBtnMap.textContent = d.map;
         elBtnContext.textContent = d.contextTab;
 
-        elBtnScopeCurrent.className = `seg-btn ${state.scope === 'current' ? 'active' : ''}`;
-        elBtnScopeAll.className = `seg-btn ${state.scope === 'all' ? 'active' : ''}`;
-        elBtnStudio.className = `seg-btn ${state.view === 'studio' ? 'active' : ''}`;
-        elBtnMap.className = `seg-btn ${state.view === 'map' ? 'active' : ''}`;
-        elBtnContext.className = `seg-btn ${state.view === 'context' ? 'active' : ''}`;
-        elBtnLangEn.className = `seg-btn ${state.lang === 'en' ? 'active' : ''}`;
-        elBtnLangTr.className = `seg-btn ${state.lang === 'tr' ? 'active' : ''}`;
-
-        elStudioView.classList.toggle('hidden', state.view !== 'studio');
-        elMapView.classList.toggle('hidden', state.view !== 'map');
-        elContextView.classList.toggle('hidden', state.view !== 'context');
+        syncToggleGroup([
+          [elBtnScopeCurrent, state.scope === 'current'],
+          [elBtnScopeAll, state.scope === 'all'],
+        ]);
+        syncTablist([
+          { tab: elBtnStudio, panel: elStudioView, active: state.view === 'studio' },
+          { tab: elBtnMap, panel: elMapView, active: state.view === 'map' },
+          { tab: elBtnContext, panel: elContextView, active: state.view === 'context' },
+        ]);
+        syncToggleGroup([
+          [elBtnLangEn, state.lang === 'en'],
+          [elBtnLangTr, state.lang === 'tr'],
+        ]);
 
         const ctxAgent = getContextTargetAgent();
         if (ctxAgent && ctxAgent.contextWindow && ctxAgent.contextWindow.used > 0) {
@@ -1094,19 +1198,19 @@
           idle: `${d.fIdle} (${counts.idle})`
         };
 
-        document.querySelectorAll('.filter-tab').forEach((btn) => {
-          const f = btn.dataset.filter;
-          btn.textContent = labels[f];
-          btn.className = `filter-tab ${state.filter === f ? 'active' : ''}`;
+        const filterButtons = Array.from(document.querySelectorAll('.filter-tab'));
+        filterButtons.forEach((btn) => {
+          btn.textContent = labels[btn.dataset.filter];
         });
+        syncToggleGroup(filterButtons.map((btn) => [btn, state.filter === btn.dataset.filter]));
 
         const visibleFeed = getVisibleFeedItems();
         elTabSelected.textContent = d.tabSelected;
         elTabFeed.textContent = `${d.tabFeed} (${visibleFeed.length})`;
-        elTabSelected.className = `seg-btn ${state.bottomTab === 'selected' ? 'active' : ''}`;
-        elTabFeed.className = `seg-btn ${state.bottomTab === 'feed' ? 'active' : ''}`;
-        elPanelSelected.classList.toggle('hidden', state.bottomTab !== 'selected');
-        elPanelFeed.classList.toggle('hidden', state.bottomTab !== 'feed');
+        syncTablist([
+          { tab: elTabSelected, panel: elPanelSelected, active: state.bottomTab === 'selected' },
+          { tab: elTabFeed, panel: elPanelFeed, active: state.bottomTab === 'feed' },
+        ]);
 
         elCmdToggleSource.textContent = state.mode === 'live' ? d.toDemo : d.toLive;
         elCmdRefreshNow.textContent = d.refreshNow;
@@ -1123,7 +1227,7 @@
         const ownerTag = agent.parentName ? d.assignedBy(agent.parentName) : (isLeadOrch ? d.activeLead : agent.role);
 
         return `
-          <button type="button" data-agent-id="${escapeHtml(agent.id)}" class="desk-card ${isSel ? 'selected' : ''}">
+          <button type="button" data-agent-id="${escapeHtml(agent.id)}" class="desk-card ${isSel ? 'selected' : ''}" aria-pressed="${isSel ? 'true' : 'false'}">
             ${buildPixelWorkstationSVG(agent, isLeadOrch)}
             <div class="desk-body">
               <div class="row-between" style="flex-wrap:nowrap;">
@@ -1161,28 +1265,32 @@
           return;
         }
 
-        elStudioView.innerHTML = floors.map((fl) => {
+        elStudioView.innerHTML = floors.map((fl, floorIdx) => {
           const hasOverflow = fl.collapsible && fl.agents.length > 4;
           const deskAgents = (hasOverflow && !state.showAllSwarmInStudio) ? fl.agents.slice(0, 4) : fl.agents;
           const hiddenAgents = (hasOverflow && !state.showAllSwarmInStudio) ? fl.agents.slice(4) : [];
+          const desksGridId = `floor-desks-${floorIdx}`;
 
           let overflowHtml = '';
           if (hasOverflow) {
             if (!state.showAllSwarmInStudio) {
-              const compactPills = hiddenAgents.map((a) => `
-                <button type="button" data-agent-id="${escapeHtml(a.id)}" class="desk-btn status-pill" style="padding:3px 8px;">
-                  <span class="dot" style="width:6px; height:6px; background:${safeCssColor(stateDotVar(a.stateKind), 'var(--muted-foreground)')};"></span>
-                  <span>${escapeHtml(a.name)}</span>
-                  <span class="muted">· ${escapeHtml(a.humanStatus)}</span>
-                </button>
-              `).join('');
+              const compactPills = hiddenAgents.map((a) => {
+                const isSel = state.selectedId === a.id;
+                return `
+                  <button type="button" data-agent-id="${escapeHtml(a.id)}" class="desk-btn status-pill ${isSel ? 'selected' : ''}" aria-pressed="${isSel ? 'true' : 'false'}" style="padding:3px 8px;">
+                    <span class="dot" style="width:6px; height:6px; background:${safeCssColor(stateDotVar(a.stateKind), 'var(--muted-foreground)')};"></span>
+                    <span>${escapeHtml(a.name)}</span>
+                    <span class="muted">· ${escapeHtml(a.humanStatus)}</span>
+                  </button>
+                `;
+              }).join('');
 
               overflowHtml = `
                 <div style="padding: 0 10px 10px;">
                   <div class="divider-top" style="display:flex; flex-direction:column; gap:6px;">
                     <div class="row-between" style="font-size:12px;">
                       <span class="muted">${escapeHtml(d.moreCompact(hiddenAgents.length))}</span>
-                      <button type="button" class="btn-toggle-swarm-expand" style="color:var(--primary); font-weight:500;">${escapeHtml(d.expandDesks)}</button>
+                      <button type="button" class="btn-toggle-swarm-expand" aria-expanded="false" aria-controls="${desksGridId}" style="color:var(--primary); font-weight:500;">${escapeHtml(d.expandDesks)}</button>
                     </div>
                     <div style="display:flex; flex-wrap:wrap; gap:6px;">${compactPills}</div>
                   </div>
@@ -1191,7 +1299,7 @@
             } else {
               overflowHtml = `
                 <div style="padding: 0 10px 10px; text-align:right;">
-                  <button type="button" class="btn-toggle-swarm-expand" style="color:var(--primary); font-weight:500;">${escapeHtml(d.collapseDesks)}</button>
+                  <button type="button" class="btn-toggle-swarm-expand" aria-expanded="true" aria-controls="${desksGridId}" style="color:var(--primary); font-weight:500;">${escapeHtml(d.collapseDesks)}</button>
                 </div>
               `;
             }
@@ -1202,11 +1310,11 @@
               <div class="floor-head">
                 <div class="row-center">
                   <span class="floor-code mono">${escapeHtml(fl.code)}</span>
-                  <span style="font-weight:600;">${escapeHtml(fl.title)}</span>
+                  <h2 style="font-weight:600;">${escapeHtml(fl.title)}</h2>
                 </div>
                 <span class="muted">${escapeHtml(fl.subtitle)}</span>
               </div>
-              <div class="desks-grid">
+              <div id="${desksGridId}" class="desks-grid">
                 ${deskAgents.map(renderWorkstationButton).join('')}
               </div>
               ${overflowHtml}
@@ -1241,7 +1349,7 @@
             const isSel = state.selectedId === ch.id;
             const cDot = safeCssColor(stateDotVar(ch.stateKind), 'var(--muted-foreground)');
             return `
-              <button type="button" data-agent-id="${escapeHtml(ch.id)}" class="desk-card ${isSel ? 'selected' : ''}" style="flex-direction:column; align-items:stretch; gap:4px;">
+              <button type="button" data-agent-id="${escapeHtml(ch.id)}" class="desk-card ${isSel ? 'selected' : ''}" aria-pressed="${isSel ? 'true' : 'false'}" style="flex-direction:column; align-items:stretch; gap:4px;">
                 <div class="row-between">
                   <span class="truncate" style="font-weight:600;">${escapeHtml(ch.name)}</span>
                   <span class="status-pill"><span class="dot" style="width:6px; height:6px; background:${cDot};"></span>${escapeHtml(ch.humanStatus)}</span>
@@ -1257,7 +1365,8 @@
 
           return `
             <div class="sub-box" style="gap:10px;">
-              <button type="button" data-agent-id="${escapeHtml(orch.id)}" class="desk-card ${isOrchSel ? 'selected' : ''}" style="justify-content:space-between;">
+              <h2 class="sr-only">${escapeHtml(orch.name)}</h2>
+              <button type="button" data-agent-id="${escapeHtml(orch.id)}" class="desk-card ${isOrchSel ? 'selected' : ''}" aria-pressed="${isOrchSel ? 'true' : 'false'}" style="justify-content:space-between;">
                 <div style="min-width:0; display:flex; flex-direction:column; gap:3px;">
                   <div class="row-center">
                     <span class="dot" style="background:${orchDot};"></span>
@@ -1274,7 +1383,7 @@
               </button>
               ${children.length > 0 ? `
                 <div class="branch-box">
-                  <div class="muted" style="font-size:12px;">${escapeHtml(d.mapChildren(children.length))}</div>
+                  <h3 class="muted" style="font-size:12px;">${escapeHtml(d.mapChildren(children.length))}</h3>
                   <div class="desks-grid" style="padding:0;">${childrenCards}</div>
                 </div>
               ` : ''}
@@ -1288,17 +1397,20 @@
         if (unassigned.length > 0) {
           idleHtml = `
             <div class="sub-box" style="gap:8px;">
-              <div class="muted" style="font-weight:600;">${escapeHtml(d.mapOther(unassigned.length))}</div>
+              <h2 class="muted" style="font-weight:600;">${escapeHtml(d.mapOther(unassigned.length))}</h2>
               <div class="desks-grid" style="padding:0;">
-                ${unassigned.map((u) => `
-                  <button type="button" data-agent-id="${escapeHtml(u.id)}" class="desk-card ${state.selectedId === u.id ? 'selected' : ''}" style="flex-direction:column; align-items:stretch; gap:4px;">
-                    <div class="row-between">
-                      <span class="truncate" style="font-weight:600;">${escapeHtml(u.name)}</span>
-                      <span class="muted">${escapeHtml(u.humanStatus)}</span>
-                    </div>
-                    <div class="muted truncate">${escapeHtml(u.humanSummary)}</div>
-                  </button>
-                `).join('')}
+                ${unassigned.map((u) => {
+                  const isSel = state.selectedId === u.id;
+                  return `
+                    <button type="button" data-agent-id="${escapeHtml(u.id)}" class="desk-card ${isSel ? 'selected' : ''}" aria-pressed="${isSel ? 'true' : 'false'}" style="flex-direction:column; align-items:stretch; gap:4px;">
+                      <div class="row-between">
+                        <span class="truncate" style="font-weight:600;">${escapeHtml(u.name)}</span>
+                        <span class="muted">${escapeHtml(u.humanStatus)}</span>
+                      </div>
+                      <div class="muted truncate">${escapeHtml(u.humanSummary)}</div>
+                    </button>
+                  `;
+                }).join('')}
               </div>
             </div>
           `;
@@ -1309,6 +1421,7 @@
       }
 
       function bindAgentClicks(container) {
+        syncSelectionAttrs(container, state.selectedId);
         container.querySelectorAll('[data-agent-id]').forEach((btn) => {
           btn.addEventListener('click', () => {
             state.selectedId = btn.dataset.agentId;
@@ -1371,7 +1484,7 @@
           const isSel = item.agentId === state.selectedId;
           const dotColor = safeCssColor(stateDotVar(item.stateKind), 'var(--muted-foreground)');
           return `
-            <button type="button" data-agent-id="${escapeHtml(item.agentId)}" class="feed-item ${isSel ? 'selected' : ''}">
+            <button type="button" data-agent-id="${escapeHtml(item.agentId)}" class="feed-item ${isSel ? 'selected' : ''}" aria-pressed="${isSel ? 'true' : 'false'}">
               <div class="row-between">
                 <span class="row-center" style="font-weight:600;">
                   <span class="dot" style="background:${dotColor};"></span>${escapeHtml(item.agentName)}
@@ -1384,6 +1497,7 @@
           `;
         }).join('');
 
+        syncSelectionAttrs(elLiveFeed, state.selectedId);
         elLiveFeed.querySelectorAll('[data-agent-id]').forEach((el) => {
           el.addEventListener('click', () => {
             state.bottomTab = 'selected';
@@ -1474,7 +1588,7 @@
             <div class="sub-box" style="gap: 6px;">
               <div class="row-between">
                 <div class="row-center">
-                  <span class="title has-tip" tabindex="0" data-tip="${escapeHtml(d.qgTipCard)}">${escapeHtml(d.qgTitle)}<span class="tip-icon">?</span></span>
+                  <h2 class="title has-tip" tabindex="0" data-tip="${escapeHtml(d.qgTipCard)}">${escapeHtml(d.qgTitle)}<span class="tip-icon">?</span></h2>
                   ${versionBadge}
                 </div>
                 <span class="qg-mode-badge ${modeClass} mono">${escapeHtml(modeWord)}${escapeHtml(profilePart)}</span>
@@ -1522,7 +1636,7 @@
           <div class="sub-box" style="gap: 8px;">
             <div class="row-between">
               <div class="row-center">
-                <span class="title has-tip" tabindex="0" data-tip="${escapeHtml(d.qgTipCard)}">${escapeHtml(d.qgTitle)}<span class="tip-icon">?</span></span>
+                <h2 class="title has-tip" tabindex="0" data-tip="${escapeHtml(d.qgTipCard)}">${escapeHtml(d.qgTitle)}<span class="tip-icon">?</span></h2>
                 ${versionBadge}
               </div>
               <span class="qg-mode-badge ${modeClass} mono">${escapeHtml(modeWord)}${escapeHtml(profilePart)}</span>
@@ -1611,7 +1725,7 @@
           <div class="sub-box" style="gap: 8px;">
             <div class="row-between">
               <div class="row-center">
-                <span class="title has-tip" tabindex="0" data-tip="${escapeHtml(d.ctxTipWindow)}">${escapeHtml(d.ctxTitle)}<span class="tip-icon">?</span></span>
+                <h2 class="title has-tip" tabindex="0" data-tip="${escapeHtml(d.ctxTipWindow)}">${escapeHtml(d.ctxTitle)}<span class="tip-icon">?</span></h2>
                 <span class="badge">${escapeHtml(agent.name)}</span>
               </div>
               <span class="badge mono">${escapeHtml(agent.modelBadge)}</span>
@@ -1649,16 +1763,16 @@
 
           <div class="sub-box" style="gap: 6px;">
             <div class="row-between" style="font-size:12px;">
-              <span class="muted has-tip" tabindex="0" style="font-weight:500;" data-tip="${escapeHtml(d.ctxTipTimeline)}">${escapeHtml(d.ctxTimeline)}<span class="tip-icon">?</span></span>
+              <h3 class="muted has-tip" tabindex="0" style="font-weight:500;" data-tip="${escapeHtml(d.ctxTipTimeline)}">${escapeHtml(d.ctxTimeline)}<span class="tip-icon">?</span></h3>
               <span class="mono muted">${escapeHtml(d.ctxTurns(cw.totalTurns))}</span>
             </div>
             ${buildTimelineChartSVG(cw.timeline, cw.limit, barCol)}
           </div>
 
           <div style="display:flex; flex-direction:column; gap:6px;">
-            <div class="muted" style="font-size:12px; font-weight:500;">
+            <h3 class="muted" style="font-size:12px; font-weight:500;">
               <span class="has-tip" tabindex="0" data-tip="${escapeHtml(d.ctxTipSpikes)}">${escapeHtml(d.ctxTopSpikes)}<span class="tip-icon">?</span></span>
-            </div>
+            </h3>
             ${spikesHtml}
           </div>
 
@@ -1797,6 +1911,18 @@
       elTabSelected.addEventListener('click', () => { state.bottomTab = 'selected'; renderHeader(); });
       elTabFeed.addEventListener('click', () => { state.bottomTab = 'feed'; renderHeader(); });
 
+      const viewTabKeys = ['studio', 'map', 'context'];
+      bindTablistKeyboard([elBtnStudio, elBtnMap, elBtnContext], (idx) => {
+        state.view = viewTabKeys[idx];
+        renderAll();
+      });
+
+      const bottomTabKeys = ['selected', 'feed'];
+      bindTablistKeyboard([elTabSelected, elTabFeed], (idx) => {
+        state.bottomTab = bottomTabKeys[idx];
+        renderHeader();
+      });
+
       document.querySelectorAll('.filter-tab').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.filter = btn.dataset.filter;
@@ -1828,12 +1954,14 @@
       const elTooltip = document.createElement('div');
       elTooltip.className = 'agy-tooltip';
       elTooltip.setAttribute('role', 'tooltip');
-      document.body.appendChild(elTooltip);
+      elTooltip.hidden = true;
+      (elMainStage && typeof elMainStage.appendChild === 'function' ? elMainStage : document.body).appendChild(elTooltip);
       let activeTipEl = null;
 
       function hideTooltip() {
         activeTipEl = null;
         elTooltip.classList.remove('visible');
+        elTooltip.hidden = true;
       }
 
       function showTooltip(target) {
@@ -1841,6 +1969,7 @@
         if (!text) { hideTooltip(); return; }
         activeTipEl = target;
         elTooltip.textContent = text;
+        elTooltip.hidden = false;
         elTooltip.style.left = '0px';
         elTooltip.style.top = '0px';
         elTooltip.classList.add('visible');

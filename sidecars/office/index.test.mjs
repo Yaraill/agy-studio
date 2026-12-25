@@ -85,6 +85,11 @@ function loadWebviewRuntime() {
         state,
         escapeHtml,
         safeCssColor,
+        syncToggleGroup,
+        syncTablist,
+        bindTablistKeyboard,
+        syncSelectionAttrs,
+        renderHeader,
         buildPixelWorkstationSVG,
         buildTimelineChartSVG,
         renderWorkstationButton,
@@ -464,4 +469,110 @@ test('data-agent-id click binding and [data-tip] tooltip work with special chara
   exports.showTooltip(tipTarget);
   assert.equal(exports.elTooltip.textContent, tipTarget.dataset.tip);
   assert.equal(exports.elTooltip.innerHTML, '');
+});
+
+test('index.html defines semantic headings, named landmarks, and WAI-ARIA tablists', () => {
+  assert.match(HTML_SRC, /<h1\s+class="title">AGY Studio<\/h1>/);
+  assert.match(HTML_SRC, /<div\s+id="scope-group"[^>]*role="group"[^>]*aria-label=/);
+  assert.match(HTML_SRC, /<div\s+id="view-tablist"[^>]*role="tablist"[^>]*aria-label=/);
+  assert.match(HTML_SRC, /<div\s+id="lang-group"[^>]*role="group"[^>]*aria-label=/);
+  assert.match(HTML_SRC, /<nav\s+id="filter-bar"[^>]*aria-label=/);
+  assert.match(HTML_SRC, /<main\s+id="main-stage"/);
+  assert.match(HTML_SRC, /<div\s+id="studio-view"[^>]*role="tabpanel"[^>]*aria-labelledby="btn-view-studio"/);
+  assert.match(HTML_SRC, /<div\s+id="map-view"[^>]*role="tabpanel"[^>]*aria-labelledby="btn-view-map"/);
+  assert.match(HTML_SRC, /<div\s+id="context-view"[^>]*role="tabpanel"[^>]*aria-labelledby="btn-view-context"/);
+  assert.match(HTML_SRC, /<section\s+id="inspector-section"[^>]*aria-label=/);
+  assert.match(HTML_SRC, /<div\s+id="inspector-tablist"[^>]*role="tablist"[^>]*aria-label=/);
+  assert.match(HTML_SRC, /<div\s+id="panel-selected"[^>]*role="tabpanel"[^>]*aria-labelledby="tab-selected"/);
+  assert.match(HTML_SRC, /<div\s+id="panel-feed"[^>]*role="tabpanel"[^>]*aria-labelledby="tab-feed"/);
+  assert.match(HTML_SRC, /<aside\s+id="tools-landmark"[^>]*aria-label=/);
+});
+
+test('shared ARIA helpers sync toggle groups, tablists, keyboard navigation, and selection state', () => {
+  const { exports, elements } = loadWebviewRuntime();
+
+  // syncToggleGroup
+  const btnA = createMockElement('a');
+  const btnB = createMockElement('b');
+  exports.syncToggleGroup([[btnA, true], [btnB, false]]);
+  assert.equal(btnA.attributes['aria-pressed'], 'true');
+  assert.equal(btnA.classList.contains('active'), true);
+  assert.equal(btnB.attributes['aria-pressed'], 'false');
+  assert.equal(btnB.classList.contains('active'), false);
+
+  // syncTablist
+  const tab1 = createMockElement('t1');
+  const tab2 = createMockElement('t2');
+  const panel1 = createMockElement('p1');
+  const panel2 = createMockElement('p2');
+  exports.syncTablist([
+    { tab: tab1, panel: panel1, active: false },
+    { tab: tab2, panel: panel2, active: true },
+  ]);
+  assert.equal(tab1.attributes['aria-selected'], 'false');
+  assert.equal(tab1.attributes['tabindex'], '-1');
+  assert.equal(panel1.classList.contains('hidden'), true);
+  assert.equal(tab2.attributes['aria-selected'], 'true');
+  assert.equal(tab2.attributes['tabindex'], '0');
+  assert.equal(panel2.classList.contains('hidden'), false);
+
+  // bindTablistKeyboard
+  const focused = [];
+  const tabs = [0, 1, 2].map((i) => {
+    const el = createMockElement(`tab-${i}`);
+    el.focus = () => focused.push(i);
+    return el;
+  });
+  const activated = [];
+  exports.bindTablistKeyboard(tabs, (idx) => activated.push(idx));
+
+  tabs[0].dispatchEvent('keydown', { key: 'ArrowRight', preventDefault() {} });
+  tabs[0].dispatchEvent('keydown', { key: 'ArrowLeft', preventDefault() {} });
+  tabs[1].dispatchEvent('keydown', { key: 'End', preventDefault() {} });
+  tabs[2].dispatchEvent('keydown', { key: 'Home', preventDefault() {} });
+  assert.deepEqual(activated, [1, 2, 2, 0]);
+  assert.deepEqual(focused, [1, 2, 2, 0]);
+
+  // EN/TR aria-label localization in renderHeader()
+  exports.state.lang = 'en';
+  exports.renderHeader();
+  assert.equal(elements.get('scope-group').attributes['aria-label'], 'Chat scope');
+  assert.equal(elements.get('filter-bar').attributes['aria-label'], 'Agent category filters');
+  assert.equal(elements.get('tools-landmark').attributes['aria-label'], 'Data source and demo tools');
+
+  exports.state.lang = 'tr';
+  exports.renderHeader();
+  assert.equal(elements.get('scope-group').attributes['aria-label'], 'Sohbet kapsamı');
+  assert.equal(elements.get('filter-bar').attributes['aria-label'], 'Ajan kategori filtreleri');
+  assert.equal(elements.get('tools-landmark').attributes['aria-label'], 'Veri kaynağı ve demo araçları');
+});
+
+test('dynamic renderers emit aria-pressed on selectable cards and aria-expanded/aria-controls on swarm toggle', () => {
+  const { exports, elements } = loadWebviewRuntime();
+  const fixture = buildAdversarialFixture();
+  exports.state.leadOrchId = fixture.orchId;
+  exports.state.selectedId = fixture.orchId;
+  exports.state.agents = fixture.agents;
+  exports.state.feed = fixture.feed;
+  exports.state.quotaGuard = fixture.quotaGuard;
+
+  exports.renderStudioView();
+  const studioHtml = elements.get('studio-view').innerHTML;
+  assert.match(studioHtml, /aria-pressed="true"/);
+  assert.match(studioHtml, /aria-pressed="false"/);
+  assert.match(studioHtml, /class="btn-toggle-swarm-expand"\s+aria-expanded="false"\s+aria-controls="floor-desks-\d+"/);
+
+  exports.state.showAllSwarmInStudio = true;
+  exports.renderStudioView();
+  assert.match(elements.get('studio-view').innerHTML, /class="btn-toggle-swarm-expand"\s+aria-expanded="true"\s+aria-controls="floor-desks-\d+"/);
+
+  exports.renderMapView();
+  const mapHtml = elements.get('map-view').innerHTML;
+  assert.match(mapHtml, /aria-pressed="true"/);
+  assert.match(mapHtml, /aria-pressed="false"/);
+  assert.match(mapHtml, /<h2 class="sr-only">/);
+  assert.match(mapHtml, /<h3 class="muted"/);
+
+  exports.renderFeed();
+  assert.match(elements.get('live-feed').innerHTML, /aria-pressed="true"/);
 });
