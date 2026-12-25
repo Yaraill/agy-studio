@@ -607,6 +607,8 @@
           ctxNoSpikes: 'No major context spikes recorded in recent steps.',
           ctxCompactWarn: 'High context usage — consider running /compact',
           ctxCompactCrit: 'Near context limit — /compact recommended now',
+          ctxLevelWarn: 'Warn',
+          ctxLevelCrit: 'Crit',
           ctxTipPill: 'Active context window usage — click to inspect details.',
           ctxTipWindow: 'Active conversation memory sent to the model. Grows with messages & file reads; /compact frees space.',
           ctxTipCacheHit: 'Share of conversation history served from cache instead of re-processing. Higher means faster replies & lower quota use.',
@@ -619,6 +621,7 @@
           ctxSwapKindTier: 'Thinking tier',
           ctxSwapKindCross: 'Cross-model',
           ctxLastSwapHit: (pct) => `Last swap cache: ${pct}%`,
+          ctxCacheLow: 'Low',
           ctxTipSwaps: (from, to, time, kind) => kind === 'thinking-tier-shift'
             ? `Same-family thinking tier shift (${from} → ${to}) at ${time}. Changing reasoning effort within one model family can still drop cache hit rate.`
             : `Cross-family model swap (${from} → ${to}) at ${time}. Switching model families often triggers a cold cache miss and higher uncached input cost.`,
@@ -723,6 +726,8 @@
           ctxNoSpikes: 'Son adımlarda belirgin bir context sıçraması yok.',
           ctxCompactWarn: 'Bağlam doluyor — /compact çalıştırmayı düşünebilirsin',
           ctxCompactCrit: 'Bağlam sınırına yakın — şimdi /compact önerilir',
+          ctxLevelWarn: 'Uyarı',
+          ctxLevelCrit: 'Kritik',
           ctxTipPill: 'Aktif context penceresi doluluğu — detayları açmak için tıkla.',
           ctxTipWindow: 'Modelin şu an aklında tuttuğu aktif sohbet hafızası. Mesaj ve dosya okumalarıyla büyür; /compact ile boşaltılır.',
           ctxTipCacheHit: 'Sohbet geçmişinin yeniden işlenmeden önbellekten okunan oranı. Yüksek olması daha hızlı yanıt ve daha az kota kullanımı demektir.',
@@ -735,6 +740,7 @@
           ctxSwapKindTier: 'Düşünme seviyesi',
           ctxSwapKindCross: 'Farklı model',
           ctxLastSwapHit: (pct) => `Son geçiş cache: %${pct}`,
+          ctxCacheLow: 'Düşük',
           ctxTipSwaps: (from, to, time, kind) => kind === 'thinking-tier-shift'
             ? `Aynı model ailesinde düşünme seviyesi geçişi (${from} → ${to}, ${time}). Aynı aile içinde seviye değiştirmek de cache isabetini düşürebilir.`
             : `Farklı model ailesine geçiş (${from} → ${to}, ${time}). Model ailesi değişimi genelde soğuk cache (cache-miss) ve yüksek yeni girdi maliyeti oluşturur.`,
@@ -910,6 +916,13 @@
         return 'var(--muted-foreground)';
       }
 
+      function stateKindLabel(stateKind, d = t()) {
+        if (stateKind === 'exec') return d.exec;
+        if (stateKind === 'plan') return d.plan;
+        if (stateKind === 'handoff') return d.handoff;
+        return d.idle;
+      }
+
       function matchesFilter(agent, filter) {
         if (filter === 'all') return true;
         if (filter === 'idle') return agent.status === 'idle';
@@ -1069,13 +1082,19 @@
         const ctxAgent = getContextTargetAgent();
         if (ctxAgent && ctxAgent.contextWindow && ctxAgent.contextWindow.used > 0) {
           const pct = ctxAgent.contextWindow.percent;
-          const col = pct >= 85 ? 'var(--error)' : (pct >= 70 ? 'var(--warning)' : 'var(--primary)');
-          elCtxPill.textContent = `Ctx ${pct}%`;
+          const pctNum = Number(pct);
+          const level = pctNum >= 85 ? 'crit' : (pctNum >= 70 ? 'warn' : 'normal');
+          const col = level === 'crit' ? 'var(--error)' : (level === 'warn' ? 'var(--warning)' : 'var(--primary)');
+          elCtxPill.textContent = level === 'crit'
+            ? `⚠ Ctx ${pct}% · ${d.ctxLevelCrit}`
+            : (level === 'warn' ? `⚠ Ctx ${pct}% · ${d.ctxLevelWarn}` : `Ctx ${pct}%`);
+          elCtxPill.dataset.level = level;
           elCtxPill.style.color = col;
-          elCtxPill.style.borderColor = pct >= 70 ? col : 'var(--card-border)';
+          elCtxPill.style.borderColor = level === 'normal' ? 'var(--card-border)' : col;
           elCtxPill.dataset.tip = d.ctxTipPill;
           elCtxPill.classList.remove('hidden');
         } else {
+          delete elCtxPill.dataset.level;
           elCtxPill.classList.add('hidden');
         }
 
@@ -1370,13 +1389,17 @@
         elLiveFeed.innerHTML = items.map((item) => {
           const isSel = item.agentId === state.selectedId;
           const dotColor = safeCssColor(stateDotVar(item.stateKind), 'var(--muted-foreground)');
+          const statusLabel = item.humanStatus || stateKindLabel(item.stateKind, d);
           return `
             <button type="button" data-agent-id="${escapeHtml(item.agentId)}" class="feed-item ${isSel ? 'selected' : ''}">
               <div class="row-between">
                 <span class="row-center" style="font-weight:600;">
-                  <span class="dot" style="background:${dotColor};"></span>${escapeHtml(item.agentName)}
+                  <span class="truncate">${escapeHtml(item.agentName)}</span>
+                  <span class="status-pill">
+                    <span class="dot" aria-hidden="true" style="width:6px; height:6px; background:${dotColor};"></span>${escapeHtml(statusLabel)}
+                  </span>
                 </span>
-                <span class="mono muted">${escapeHtml(item.time)}</span>
+                <span class="mono muted" style="flex-shrink:0;">${escapeHtml(item.time)}</span>
               </div>
               <div class="truncate">${escapeHtml(item.summary)}</div>
               <div class="mono muted truncate" style="font-size:11.5px;">${escapeHtml(item.tech || '')}</div>
@@ -1577,6 +1600,9 @@
 
         const swapKind = cw.lastSwap?.kind === 'thinking-tier-shift' ? 'thinking-tier-shift' : 'model-swap';
         const swapKindTag = swapKind === 'thinking-tier-shift' ? d.ctxSwapKindTier : d.ctxSwapKindCross;
+        const swapRateRaw = cw.lastSwap?.cacheHitRate;
+        const swapRateNum = (swapRateRaw === null || swapRateRaw === undefined || swapRateRaw === '') ? NaN : Number(swapRateRaw);
+        const isLowSwapCache = Number.isFinite(swapRateNum) && swapRateNum < 35;
         const swapStrip = cw.swapCount > 0 && cw.lastSwap
           ? `
             <div class="ctx-swap-strip">
@@ -1584,7 +1610,7 @@
                 <span class="muted has-tip" tabindex="0" data-tip="${escapeHtml(d.ctxTipSwaps(cw.lastSwap.from, cw.lastSwap.to, cw.lastSwap.time, swapKind))}">${escapeHtml(d.ctxSwapsLabel(cw.swapCount))}<span class="tip-icon">?</span></span>
                 <span class="badge mono" style="font-size:10.5px; padding:1px 6px;">${escapeHtml(swapKindTag)}</span>
               </div>
-              <span class="mono" style="font-weight:600; color:${cw.lastSwap.cacheHitRate < 35 ? 'var(--warning)' : 'var(--muted-foreground)'};">${escapeHtml(d.ctxLastSwapHit(cw.lastSwap.cacheHitRate))}</span>
+              <span class="mono" style="font-weight:600; color:${isLowSwapCache ? 'var(--warning)' : 'var(--muted-foreground)'};">${isLowSwapCache ? '<span aria-hidden="true">⚠ </span>' : ''}${escapeHtml(d.ctxLastSwapHit(cw.lastSwap.cacheHitRate))}${isLowSwapCache ? ` (${escapeHtml(d.ctxCacheLow)})` : ''}</span>
             </div>
           `
           : '';

@@ -85,8 +85,10 @@ function loadWebviewRuntime() {
         state,
         escapeHtml,
         safeCssColor,
+        stateKindLabel,
         buildPixelWorkstationSVG,
         buildTimelineChartSVG,
+        renderHeader,
         renderWorkstationButton,
         renderStudioView,
         renderMapView,
@@ -464,4 +466,166 @@ test('data-agent-id click binding and [data-tip] tooltip work with special chara
   exports.showTooltip(tipTarget);
   assert.equal(exports.elTooltip.textContent, tipTarget.dataset.tip);
   assert.equal(exports.elTooltip.innerHTML, '');
+});
+
+test('stateKindLabel maps state kinds and unknown values in EN and TR modes', () => {
+  const { exports } = loadWebviewRuntime();
+
+  exports.state.lang = 'en';
+  assert.equal(exports.stateKindLabel('exec'), 'Code / Test');
+  assert.equal(exports.stateKindLabel('plan'), 'Plan / Review');
+  assert.equal(exports.stateKindLabel('handoff'), 'Handed off');
+  assert.equal(exports.stateKindLabel('idle'), 'Idle');
+  assert.equal(exports.stateKindLabel('unknown'), 'Idle');
+  assert.equal(exports.stateKindLabel(undefined), 'Idle');
+
+  exports.state.lang = 'tr';
+  assert.equal(exports.stateKindLabel('exec'), 'Kod / Test');
+  assert.equal(exports.stateKindLabel('plan'), 'Plan / İnceleme');
+  assert.equal(exports.stateKindLabel('handoff'), 'Devretti');
+  assert.equal(exports.stateKindLabel('idle'), 'Boşta');
+  assert.equal(exports.stateKindLabel('unknown'), 'Boşta');
+  assert.equal(exports.stateKindLabel(null), 'Boşta');
+});
+
+test('renderFeed displays localized status pills, aria-hidden dots, and escapes untrusted humanStatus', () => {
+  const expectedByLang = {
+    en: { exec: 'Code / Test', plan: 'Plan / Review', handoff: 'Handed off', idle: 'Idle' },
+    tr: { exec: 'Kod / Test', plan: 'Plan / İnceleme', handoff: 'Devretti', idle: 'Boşta' },
+  };
+
+  for (const lang of ['en', 'tr']) {
+    const { exports, elements } = loadWebviewRuntime();
+    exports.state.lang = lang;
+    exports.state.agents = [
+      { id: 'a-plan', name: 'Argon', category: 'orchestrator', status: 'active' },
+      { id: 'a-exec', name: 'Hydrogen', category: 'swarm', status: 'active' },
+      { id: 'a-handoff', name: 'Neon', category: 'swarm', status: 'active' },
+      { id: 'a-idle', name: 'Lounge', category: 'swarm', status: 'idle' },
+      { id: 'a-custom', name: 'Custom', category: 'cli', status: 'active' },
+    ];
+    exports.state.feed = [
+      { time: '14:52:27', agentId: 'a-plan', agentName: 'Argon', stateKind: 'plan', summary: 'Planning', tech: 'read_file' },
+      { time: '14:52:25', agentId: 'a-exec', agentName: 'Hydrogen', stateKind: 'exec', summary: 'Coding', tech: 'edit_file' },
+      { time: '14:52:20', agentId: 'a-handoff', agentName: 'Neon', stateKind: 'handoff', summary: 'Delegated', tech: 'handoff' },
+      { time: '14:52:15', agentId: 'a-idle', agentName: 'Lounge', stateKind: 'mystery', summary: 'Waiting', tech: '' },
+      { time: '14:52:10', agentId: 'a-custom', agentName: 'Custom', stateKind: 'exec', humanStatus: `Patching ${CANARY}`, summary: 'Fixing', tech: 'apply_patch' },
+    ];
+
+    exports.renderFeed();
+    const feedHtml = elements.get('live-feed').innerHTML;
+
+    assertNoRawInjection(feedHtml, `[${lang}] renderFeed humanStatus`);
+    assert.ok(feedHtml.includes('class="status-pill"'), `[${lang}] feed rows should render .status-pill`);
+    assert.ok(feedHtml.includes('<span class="dot" aria-hidden="true"'), `[${lang}] feed dots should be aria-hidden`);
+    assert.ok(feedHtml.includes(expectedByLang[lang].plan), `[${lang}] should show localized plan label`);
+    assert.ok(feedHtml.includes(expectedByLang[lang].exec), `[${lang}] should show localized exec label`);
+    assert.ok(feedHtml.includes(expectedByLang[lang].handoff), `[${lang}] should show localized handoff label`);
+    assert.ok(feedHtml.includes(expectedByLang[lang].idle), `[${lang}] unknown stateKind should fall back to idle label`);
+    assert.ok(feedHtml.includes('Patching &lt;span data-xss-canary=&quot;1&quot;&gt;x&lt;/span&gt;'), `[${lang}] untrusted humanStatus should be escaped`);
+  }
+});
+
+test('renderHeader sets #ctx-pill severity text and data-level across thresholds in EN and TR modes', () => {
+  const cases = [
+    { pct: 69, level: 'normal', en: 'Ctx 69%', tr: 'Ctx 69%', color: 'var(--primary)', border: 'var(--card-border)' },
+    { pct: 70, level: 'warn', en: '⚠ Ctx 70% · Warn', tr: '⚠ Ctx 70% · Uyarı', color: 'var(--warning)', border: 'var(--warning)' },
+    { pct: 84, level: 'warn', en: '⚠ Ctx 84% · Warn', tr: '⚠ Ctx 84% · Uyarı', color: 'var(--warning)', border: 'var(--warning)' },
+    { pct: 85, level: 'crit', en: '⚠ Ctx 85% · Crit', tr: '⚠ Ctx 85% · Kritik', color: 'var(--error)', border: 'var(--error)' },
+  ];
+
+  for (const lang of ['en', 'tr']) {
+    const { exports, elements } = loadWebviewRuntime();
+    exports.state.lang = lang;
+
+    for (const c of cases) {
+      exports.state.agents = [{
+        id: 'orch-1',
+        name: 'Argon',
+        category: 'orchestrator',
+        status: 'active',
+        contextWindow: { used: 100000, limit: 1000000, percent: c.pct },
+      }];
+      exports.state.selectedId = 'orch-1';
+
+      exports.renderHeader();
+      const pill = elements.get('ctx-pill');
+      assert.equal(pill.textContent, c[lang], `[${lang}] pct=${c.pct} textContent`);
+      assert.equal(pill.dataset.level, c.level, `[${lang}] pct=${c.pct} data-level`);
+      assert.equal(pill.style.color, c.color, `[${lang}] pct=${c.pct} color`);
+      assert.equal(pill.style.borderColor, c.border, `[${lang}] pct=${c.pct} borderColor`);
+      assert.equal(pill.classList.contains('hidden'), false);
+    }
+
+    // Hidden when no context window telemetry is available
+    exports.state.agents = [{ id: 'orch-1', name: 'Argon', category: 'orchestrator', status: 'active' }];
+    exports.renderHeader();
+    const pill = elements.get('ctx-pill');
+    assert.equal(pill.classList.contains('hidden'), true);
+    assert.equal(pill.dataset.level, undefined);
+  }
+});
+
+test('renderContextView adds low-cache warning cue below 35% and guards non-finite rates in EN and TR modes', () => {
+  const cases = [
+    { rate: 31.4, low: true },
+    { rate: 34.9, low: true },
+    { rate: 35, low: false },
+    { rate: 80, low: false },
+    { rate: null, low: false },
+    { rate: undefined, low: false },
+  ];
+
+  for (const lang of ['en', 'tr']) {
+    const lowWord = lang === 'tr' ? 'Düşük' : 'Low';
+    const { exports, elements } = loadWebviewRuntime();
+    exports.state.lang = lang;
+
+    for (const c of cases) {
+      exports.state.agents = [{
+        id: 'orch-1',
+        name: 'Argon · Lead',
+        modelBadge: 'Gemini 4 Argon',
+        category: 'orchestrator',
+        status: 'active',
+        contextWindow: {
+          used: 755000,
+          limit: 1000000,
+          percent: 75.5,
+          lastInput: 4120,
+          lastCacheRead: 173100,
+          lastOutput: 1180,
+          cacheHitRate: 97.7,
+          swapCount: 2,
+          lastSwap: {
+            from: 'gemini-4-neon-medium',
+            to: 'gemini-4-neon-high',
+            kind: 'thinking-tier-shift',
+            cacheHitRate: c.rate,
+            time: '14:49:12',
+          },
+          totalTurns: 12,
+          timeline: [],
+          topSpikes: [],
+        },
+      }];
+      exports.state.selectedId = 'orch-1';
+
+      exports.renderContextView();
+      const ctxHtml = elements.get('context-view').innerHTML;
+      const swapStripMatch = ctxHtml.match(/<div class="ctx-swap-strip">[\s\S]*?<\/div>\s*<\/div>/);
+      assert.ok(swapStripMatch, `[${lang}] rate=${c.rate}: expected .ctx-swap-strip`);
+      const stripHtml = swapStripMatch[0];
+
+      if (c.low) {
+        assert.ok(stripHtml.includes('<span aria-hidden="true">⚠ </span>'), `[${lang}] rate=${c.rate}: expected aria-hidden warning symbol`);
+        assert.ok(stripHtml.includes(`(${lowWord})`), `[${lang}] rate=${c.rate}: expected (${lowWord}) label`);
+        assert.ok(stripHtml.includes('color:var(--warning)'), `[${lang}] rate=${c.rate}: expected warning color`);
+      } else {
+        assert.ok(!stripHtml.includes('<span aria-hidden="true">⚠ </span>'), `[${lang}] rate=${c.rate}: should not show warning symbol`);
+        assert.ok(!stripHtml.includes(`(${lowWord})`), `[${lang}] rate=${c.rate}: should not show (${lowWord}) label`);
+        assert.ok(stripHtml.includes('color:var(--muted-foreground)'), `[${lang}] rate=${c.rate}: expected muted color`);
+      }
+    }
+  }
 });
