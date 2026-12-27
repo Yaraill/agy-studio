@@ -241,3 +241,101 @@ test('/api/state rejects non-string conversationId values and invalid config fal
 
   mockApp.config = {};
 });
+
+test('native /swarm members.json (snake_case conversation_id), pending/killed workers, and worker-side lookup', () => {
+  const COORD_ID = '22222222-3333-4444-5555-666666666666';
+  const WORKER_ACTIVE_ID = '33333333-4444-5555-6666-777777777777';
+  const WORKER_KILLED_ID = '44444444-5555-6666-7777-888888888888';
+  const WORKER_PENDING_ID = '55555555-6666-7777-8888-999999999999';
+
+  const nowIso = new Date().toISOString();
+  const coordDir = join(brainDir, COORD_ID);
+  const coordLogs = join(coordDir, '.system_generated', 'logs');
+  mkdirSync(coordLogs, { recursive: true });
+  writeFileSync(
+    join(coordLogs, 'transcript.jsonl'),
+    [
+      JSON.stringify({ type: 'USER_INPUT', content: 'Run native swarm audit', created_at: nowIso, model: 'gemini-4-neon-high' }),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: nowIso,
+        model: 'gemini-4-neon-high',
+        tool_calls: [{ name: 'swarm', args: { action: '"add"', name: '"arch-bugs"' } }],
+      }),
+    ].join('\n') + '\n',
+    'utf-8',
+  );
+
+  const workerDir = join(brainDir, WORKER_ACTIVE_ID);
+  const workerLogs = join(workerDir, '.system_generated', 'logs');
+  mkdirSync(workerLogs, { recursive: true });
+  writeFileSync(
+    join(workerLogs, 'transcript.jsonl'),
+    [
+      JSON.stringify({ type: 'USER_INPUT', content: 'Audit architecture', created_at: nowIso, model: 'gemini-4-neon-high' }),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        created_at: nowIso,
+        model: 'gemini-4-neon-high',
+        tool_calls: [{ name: 'read_board', args: { since: '1' } }, { name: 'post_message', args: { text: '"@coordinator [done]"' } }],
+      }),
+    ].join('\n') + '\n',
+    'utf-8',
+  );
+
+  const killedDir = join(brainDir, WORKER_KILLED_ID);
+  writeTranscript(killedDir, 'KILLED_WORKER_MARKER');
+
+  const swarmDir = join(coordDir, '.system_generated', 'swarm');
+  mkdirSync(swarmDir, { recursive: true });
+  writeFileSync(
+    join(swarmDir, 'members.json'),
+    JSON.stringify({
+      title: 'Native Swarm Audit',
+      members: {
+        coordinator: { conversation_id: COORD_ID, role: 'coordinator', phase: 'RUNNING', killed: false, model: 'gemini-4-neon-high' },
+        'arch-bugs': { conversation_id: WORKER_ACTIVE_ID, role: 'worker', phase: 'RUNNING', killed: false, model: 'gemini-4-neon-high' },
+        'old-worker': { conversation_id: WORKER_KILLED_ID, role: 'worker', phase: 'STOPPED', killed: true, model: 'gemini-4-carbon-high' },
+        'fresh-worker': { conversation_id: WORKER_PENDING_ID, role: 'worker', phase: 'RUNNING', killed: false, model: 'gemini-4-hydrogen-high' },
+        'bad-worker': { conversation_id: SWARM_TRAVERSAL_ID, role: 'worker', phase: 'RUNNING', killed: false },
+      },
+    }),
+    'utf-8',
+  );
+
+  mainMod.clearCaches();
+  const coordSnap = stateHandler({ conversationId: COORD_ID, scope: 'current', lang: 'en' });
+  const coordAgent = coordSnap.agents.find((a) => a.id === COORD_ID);
+  const activeWorker = coordSnap.agents.find((a) => a.id === WORKER_ACTIVE_ID);
+  const killedWorker = coordSnap.agents.find((a) => a.id === WORKER_KILLED_ID);
+  const pendingWorker = coordSnap.agents.find((a) => a.id === WORKER_PENDING_ID);
+
+  assert.ok(coordAgent, 'coordinator should be present');
+  assert.equal(coordAgent.category, 'orchestrator');
+  assert.equal(coordAgent.role, 'Swarm Coordinator');
+  assert.ok(coordAgent.handoffNote.includes('Native Swarm Audit'), 'handoffNote should include swarm title');
+  assert.equal(coordAgent.humanStatus, 'Swarm Spawn');
+
+  assert.ok(activeWorker, 'snake_case active swarm worker must be discovered');
+  assert.equal(activeWorker.parentId, COORD_ID);
+  assert.equal(activeWorker.category, 'swarm');
+  assert.equal(activeWorker.status, 'active');
+  assert.equal(activeWorker.humanStatus, 'Swarm Post');
+
+  assert.ok(killedWorker, 'killed worker should still appear in roster');
+  assert.equal(killedWorker.status, 'idle');
+  assert.equal(killedWorker.humanStatus, 'Stopped');
+
+  assert.ok(pendingWorker, 'fresh worker without transcript.jsonl yet should appear immediately');
+  assert.equal(pendingWorker.parentId, COORD_ID);
+  assert.equal(pendingWorker.category, 'swarm');
+  assert.equal(pendingWorker.status, 'active');
+  assert.equal(pendingWorker.humanStatus, 'Starting');
+
+  // Opening This Chat from a worker conversation should reverse-locate the coordinator & siblings
+  const workerViewSnap = stateHandler({ conversationId: WORKER_ACTIVE_ID, scope: 'current', lang: 'tr' });
+  assert.ok(workerViewSnap.agents.some((a) => a.id === COORD_ID), 'worker view should include coordinator');
+  assert.ok(workerViewSnap.agents.some((a) => a.id === WORKER_PENDING_ID), 'worker view should include sibling workers');
+  const trCoord = workerViewSnap.agents.find((a) => a.id === COORD_ID);
+  assert.equal(trCoord.role, 'Swarm Koordinatörü');
+});

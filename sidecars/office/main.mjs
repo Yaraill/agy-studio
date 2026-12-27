@@ -528,13 +528,80 @@ function describeToolAction(toolName, args, lang) {
       };
     }
     case 'swarm': {
-      const act = unquote(a.action) || 'team';
+      const act = unquote(decodeArgString(String(a.action || ''))) || 'team';
+      const wName = unquote(decodeArgString(String(a.name || '')));
+      const sTitle = unquote(decodeArgString(String(a.title || ''))).slice(0, 48);
+      if (act === 'add') {
+        return {
+          stateKind: 'handoff',
+          humanStatus: L(lang, 'Swarm Spawn', 'Swarm ekledi'),
+          humanSummary: L(lang, `Spawning Swarm worker ${wName || 'agent'}.`, `${wName || 'Swarm'} çalışanını başlatıyor.`),
+          techTarget: `swarm add → ${wName || 'worker'}`,
+          propType: 'board',
+        };
+      }
+      if (act === 'status') {
+        return {
+          stateKind: 'plan',
+          humanStatus: L(lang, 'Swarm Status', 'Swarm kontrol'),
+          humanSummary: L(lang, 'Checking Swarm worker status.', 'Swarm çalışan durumlarını kontrol ediyor.'),
+          techTarget: 'swarm status',
+          propType: 'board',
+        };
+      }
+      if (act === 'kill') {
+        return {
+          stateKind: 'handoff',
+          humanStatus: L(lang, 'Swarm Stop', 'Swarm kapattı'),
+          humanSummary: L(lang, `Stopping Swarm worker ${wName || 'agent'}.`, `${wName || 'Swarm'} çalışanını sonlandırıyor.`),
+          techTarget: `swarm kill → ${wName || 'worker'}`,
+          propType: 'board',
+        };
+      }
+      if (act === 'model') {
+        return {
+          stateKind: 'handoff',
+          humanStatus: L(lang, 'Swarm Model', 'Model değiştirdi'),
+          humanSummary: L(lang, `Switching Swarm model${wName ? ` (${wName})` : ''}.`, `Swarm modelini değiştiriyor${wName ? ` (${wName})` : ''}.`),
+          techTarget: `swarm model${wName ? ` → ${wName}` : ''}`,
+          propType: 'board',
+        };
+      }
       return {
         stateKind: 'handoff',
         humanStatus: L(lang, 'Swarm Coord', 'Swarm yönetiyor'),
-        humanSummary: L(lang, `Coordinating Swarm (${act}).`, `Swarm (${act}) koordinasyonu yapıyor.`),
-        techTarget: `swarm ${act}`,
+        humanSummary: sTitle
+          ? L(lang, `Swarm: ${sTitle}`, `Swarm: ${sTitle}`)
+          : L(lang, `Coordinating Swarm (${act}).`, `Swarm (${act}) koordinasyonu yapıyor.`),
+        techTarget: sTitle ? `swarm ${act} → ${sTitle}` : `swarm ${act}`,
         propType: 'board',
+      };
+    }
+    case 'read_board': {
+      return {
+        stateKind: 'plan',
+        humanStatus: L(lang, 'Swarm Board', 'Swarm panosu'),
+        humanSummary: L(lang, 'Reading Swarm message board.', 'Swarm mesaj panosunu okuyor.'),
+        techTarget: 'read_board',
+        propType: 'board',
+      };
+    }
+    case 'post_message': {
+      return {
+        stateKind: 'handoff',
+        humanStatus: L(lang, 'Swarm Post', 'Panoya yazdı'),
+        humanSummary: L(lang, 'Posted update to Swarm board.', 'Swarm panosuna güncelleme gönderdi.'),
+        techTarget: 'post_message',
+        propType: 'board',
+      };
+    }
+    case 'swarm_wait': {
+      return {
+        stateKind: 'plan',
+        humanStatus: L(lang, 'Waiting (Swarm)', 'Swarm bekliyor'),
+        humanSummary: L(lang, 'Waiting for Swarm board updates.', 'Swarm panosundan güncelleme bekliyor.'),
+        techTarget: 'swarm_wait',
+        propType: 'coffee',
       };
     }
     case 'exit_plan_mode': {
@@ -588,6 +655,134 @@ function classifySwapKind(fromModel, toModel) {
   return fromFam && toFam && fromFam === toFam ? 'thinking-tier-shift' : 'model-swap';
 }
 
+const SWARM_TOOL_NAMES = new Set(['swarm', 'read_board', 'post_message', 'swarm_wait']);
+
+function registerSwarmRoster(coordId, subagentParentMap, tracker = null) {
+  const swarmMembersPath = resolveBrainSubpath(coordId, '.system_generated', 'swarm', 'members.json');
+  if (!swarmMembersPath) return null;
+  try {
+    const swarmFile = readCachedJsonFile(swarmMembersPath, tracker);
+    if (!swarmFile.exists || !swarmFile.data || typeof swarmFile.data !== 'object') return null;
+    const roster = swarmFile.data;
+    const title = typeof roster.title === 'string' ? roster.title.trim() : '';
+    let workerCount = 0;
+    let activeWorkerCount = 0;
+
+    for (const [memberName, member] of Object.entries(roster?.members || {})) {
+      // Antigravity native /swarm writes `conversation_id` (snake_case); keep `conversationId` fallback.
+      const cid = member?.conversation_id ?? member?.conversationId;
+      if (!isValidConversationId(cid) || cid === coordId) continue;
+      // Enforce BRAIN_DIR containment on every roster conversation ID.
+      if (!resolveBrainSubpath(cid, '.system_generated', 'logs', 'transcript.jsonl')) continue;
+
+      const killed = Boolean(member?.killed);
+      workerCount += 1;
+      if (!killed) activeWorkerCount += 1;
+
+      const existing = subagentParentMap.get(cid);
+      if (!existing || existing.typeName !== 'swarm') {
+        subagentParentMap.set(cid, {
+          parentId: coordId,
+          role: memberName,
+          memberRole: typeof member?.role === 'string' && member.role ? member.role : 'worker',
+          typeName: 'swarm',
+          killed,
+          phase: typeof member?.phase === 'string' ? member.phase : (typeof member?.desired_state === 'string' ? member.desired_state : ''),
+          model: String(member?.applied_model || member?.model || member?.desired_model || ''),
+          swarmTitle: title,
+          rosterMtimeMs: swarmFile.mtimeMs,
+        });
+      }
+    }
+
+    return {
+      coordId,
+      title,
+      workerCount,
+      activeWorkerCount,
+      mtimeMs: swarmFile.mtimeMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function findSwarmCoordinatorForWorker(workerConvId, subagentParentMap, tracker = null) {
+  if (!isValidConversationId(workerConvId)) return null;
+  const brainStat = safeStat(BRAIN_DIR);
+  if (!brainStat || !brainStat.isDirectory()) return null;
+
+  const candidates = [];
+  try {
+    for (const name of readdirSync(BRAIN_DIR)) {
+      if (!isValidConversationId(name) || name === workerConvId) continue;
+      const mp = resolveBrainSubpath(name, '.system_generated', 'swarm', 'members.json');
+      if (!mp) continue;
+      const st = safeStat(mp);
+      if (st) candidates.push({ id: name, mtimeMs: st.mtimeMs });
+    }
+  } catch {
+    return null;
+  }
+
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const cand of candidates.slice(0, 20)) {
+    const info = registerSwarmRoster(cand.id, subagentParentMap, tracker);
+    if (info && subagentParentMap.get(workerConvId)?.parentId === cand.id) {
+      return cand.id;
+    }
+  }
+  return null;
+}
+
+function buildPendingSwarmWorkerSession(cid, info, nowMs, lang) {
+  const ts = info.rosterMtimeMs || nowMs;
+  const model = info.model || null;
+  const limit = getContextLimit(model);
+  return {
+    id: cid,
+    mtimeMs: ts,
+    firstTsMs: ts,
+    lastTsMs: ts,
+    selectedModel: model,
+    firstPrompt: info.swarmTitle || '',
+    latestPrompt: '',
+    latestThinking: '',
+    totalTokens: 0,
+    inExecPhase: false,
+    hasSwarmTools: true,
+    swarmInfo: null,
+    cliUsed: { codex: false, copilot: false, claudeCode: false, opencode: false, deepseek: false },
+    cliCalls: { codex: [], copilot: [], claudeCode: [], opencode: [], deepseek: [] },
+    history: [
+      {
+        time: fmtHMS(ts),
+        tool: 'swarm',
+        target: info.role,
+        summary: L(lang, 'Worker starting on Swarm board.', 'Çalışan Swarm panosunda başlıyor.'),
+        tech: 'swarm → starting',
+        stateKind: 'plan',
+        humanStatus: L(lang, 'Starting', 'Başlıyor'),
+        propType: 'board',
+      },
+    ],
+    contextWindow: {
+      used: 0,
+      limit,
+      percent: 0,
+      lastInput: 0,
+      lastCacheRead: 0,
+      lastOutput: 0,
+      cacheHitRate: 0,
+      swapCount: 0,
+      lastSwap: null,
+      totalTurns: 0,
+      timeline: [],
+      topSpikes: [],
+    },
+  };
+}
+
 function parseAntigravityEntry(entry, subagentParentMap, lang, tracker = null) {
   const { mtimeMs, lines } = readJsonlSlices(entry.logPath, tracker);
   if (!lines.length) return null;
@@ -600,6 +795,7 @@ function parseAntigravityEntry(entry, subagentParentMap, lang, tracker = null) {
   let firstTsMs = mtimeMs;
   let lastTsMs = mtimeMs;
   let inExecPhase = false;
+  let hasSwarmTools = false;
   const cliUsed = { codex: false, copilot: false, claudeCode: false, opencode: false, deepseek: false };
   const cliCalls = { codex: [], copilot: [], claudeCode: [], opencode: [], deepseek: [] };
   let lastSubagentRole = null;
@@ -714,6 +910,7 @@ function parseAntigravityEntry(entry, subagentParentMap, lang, tracker = null) {
     if (Array.isArray(step.tool_calls)) {
       for (const tc of step.tool_calls) {
         if (!tc || !tc.name) continue;
+        if (SWARM_TOOL_NAMES.has(tc.name)) hasSwarmTools = true;
         if (tc.name === 'exit_plan_mode') inExecPhase = true;
         if (tc.name === 'invoke_subagent') {
           lastSubagentRole = unquote(tc.args?.Role) || unquote(tc.args?.TypeName) || L(lang, 'Subagent', 'Alt Ajan');
@@ -758,25 +955,7 @@ function parseAntigravityEntry(entry, subagentParentMap, lang, tracker = null) {
     }
   }
 
-  const swarmMembersPath = resolveBrainSubpath(entry.id, '.system_generated', 'swarm', 'members.json');
-  try {
-    if (swarmMembersPath) {
-      const swarmFile = readCachedJsonFile(swarmMembersPath, tracker);
-      if (swarmFile.exists && swarmFile.data) {
-        const roster = swarmFile.data;
-        for (const [memberName, member] of Object.entries(roster?.members || {})) {
-          const cid = member?.conversationId;
-          if (isValidConversationId(cid) && cid !== entry.id && !subagentParentMap.has(cid)) {
-            subagentParentMap.set(cid, {
-              parentId: entry.id,
-              role: `${memberName} (${member.role || 'worker'})`,
-              typeName: 'swarm',
-            });
-          }
-        }
-      }
-    }
-  } catch {}
+  const swarmInfo = registerSwarmRoster(entry.id, subagentParentMap, tracker);
 
   const limit = getContextLimit(selectedModel);
   const used = prevCtxUsed || 0;
@@ -796,6 +975,8 @@ function parseAntigravityEntry(entry, subagentParentMap, lang, tracker = null) {
     latestThinking,
     totalTokens,
     inExecPhase,
+    hasSwarmTools,
+    swarmInfo,
     cliUsed,
     cliCalls,
     history,
@@ -841,15 +1022,46 @@ function scanAntigravitySessions(nowMs, currentConvId, scope, lang, tracker = nu
         );
         if (curParsed) {
           parsedSessions.push(curParsed);
-          const childIds = [...subagentParentMap.entries()]
-            .filter(([, info]) => info.parentId === safeCurrentConvId)
-            .map(([cid]) => cid)
-            .slice(0, 16);
-          for (const cid of childIds) {
+          let swarmRootId = safeCurrentConvId;
+
+          // If opened directly inside a Swarm worker chat, locate its coordinator so the team appears.
+          if (!curParsed.swarmInfo && curParsed.hasSwarmTools && !subagentParentMap.has(safeCurrentConvId)) {
+            const coordId = findSwarmCoordinatorForWorker(safeCurrentConvId, subagentParentMap, tracker);
+            if (coordId) {
+              swarmRootId = coordId;
+              const coordPath = resolveBrainSubpath(coordId, '.system_generated', 'logs', 'transcript.jsonl');
+              const coordStat = coordPath ? safeStat(coordPath) : null;
+              if (coordPath) recordTrackedPath(tracker, coordPath, coordStat);
+              if (coordStat) {
+                try {
+                  const coordParsed = parseAntigravityEntry(
+                    { id: coordId, logPath: coordPath, mtimeMs: coordStat.mtimeMs },
+                    subagentParentMap,
+                    lang,
+                    tracker,
+                  );
+                  if (coordParsed) parsedSessions.unshift(coordParsed);
+                } catch {}
+              }
+            }
+          }
+
+          const seenIds = new Set(parsedSessions.map((p) => p.id));
+          const childEntries = [...subagentParentMap.entries()]
+            .filter(([cid, info]) => info.parentId === swarmRootId && !seenIds.has(cid))
+            .sort(([, a], [, b]) => Number(Boolean(a.killed)) - Number(Boolean(b.killed)))
+            .slice(0, 32);
+
+          for (const [cid, info] of childEntries) {
             const cPath = resolveBrainSubpath(cid, '.system_generated', 'logs', 'transcript.jsonl');
             const cStat = cPath ? safeStat(cPath) : null;
             if (cPath) recordTrackedPath(tracker, cPath, cStat);
-            if (!cStat) continue;
+            if (!cStat) {
+              if (cPath && info.typeName === 'swarm' && !info.killed) {
+                parsedSessions.push(buildPendingSwarmWorkerSession(cid, info, nowMs, lang));
+              }
+              continue;
+            }
             try {
               const cp = parseAntigravityEntry(
                 { id: cid, logPath: cPath, mtimeMs: cStat.mtimeMs },
@@ -898,6 +1110,34 @@ function scanAntigravitySessions(nowMs, currentConvId, scope, lang, tracker = nu
     if (Object.values(parsed.cliUsed).some(Boolean)) cliCallerConvId = parsed.id;
     if (parsed.id === safeCurrentConvId) currentSession = parsed;
     parsedSessions.push(parsed);
+  }
+
+  // In 'all' scope, if active Swarm workers pushed their coordinator outside the top-N recent transcripts,
+  // pull the coordinator in so parent-child Swarm grouping stays intact.
+  const parsedIds = new Set(parsedSessions.map((p) => p.id));
+  for (const p of [...parsedSessions]) {
+    if (!p.swarmInfo && p.hasSwarmTools && !subagentParentMap.has(p.id)) {
+      const coordId = findSwarmCoordinatorForWorker(p.id, subagentParentMap, tracker);
+      if (coordId && !parsedIds.has(coordId)) {
+        const coordPath = resolveBrainSubpath(coordId, '.system_generated', 'logs', 'transcript.jsonl');
+        const coordStat = coordPath ? safeStat(coordPath) : null;
+        if (coordPath) recordTrackedPath(tracker, coordPath, coordStat);
+        if (coordStat) {
+          try {
+            const coordParsed = parseAntigravityEntry(
+              { id: coordId, logPath: coordPath, mtimeMs: coordStat.mtimeMs },
+              subagentParentMap,
+              lang,
+              tracker,
+            );
+            if (coordParsed) {
+              parsedIds.add(coordId);
+              parsedSessions.unshift(coordParsed);
+            }
+          } catch {}
+        }
+      }
+    }
   }
 
   return { sessions: parsedSessions, subagentParentMap, cliCallerConvId, currentSession };
@@ -1558,18 +1798,26 @@ function buildLiveSnapshotInternal(currentConvId, scope = 'current', lang = 'en'
   for (const s of sessions) {
     const subInfo = subagentParentMap.get(s.id);
     const isSubagent = Boolean(subInfo);
-    const style = classifyModelStyle(s.selectedModel);
-    const isActive = (nowMs - s.mtimeMs) <= ACTIVE_WINDOW_MS || s.id === safeConvId;
+    const isSwarmWorker = isSubagent && subInfo.typeName === 'swarm';
+    const isSwarmCoord = Boolean(s.swarmInfo && s.swarmInfo.workerCount > 0);
+    const isKilledWorker = Boolean(isSwarmWorker && subInfo.killed);
+    const effectiveModel = s.selectedModel || (isSwarmWorker ? subInfo.model : null);
+    const style = classifyModelStyle(effectiveModel);
+    const isActive = !isKilledWorker && ((nowMs - s.mtimeMs) <= ACTIVE_WINDOW_MS || s.id === safeConvId);
     const lastHist = s.history[s.history.length - 1];
 
     const category = isSubagent
       ? 'swarm'
-      : (style.isOrch || !subInfo ? (isActive || sessions.indexOf(s) < 2 ? 'orchestrator' : 'idle') : 'swarm');
+      : (style.isOrch || isSwarmCoord || !subInfo ? (isActive || isSwarmCoord || sessions.indexOf(s) < 2 ? 'orchestrator' : 'idle') : 'swarm');
 
     if (category === 'orchestrator' && !leadOrchId) leadOrchId = s.id;
 
     let stateKind = isActive ? (lastHist?.stateKind || 'plan') : 'idle';
-    let humanStatus = isActive ? (lastHist?.humanStatus || L(effectiveLang, 'Planning', 'Planlıyor')) : L(effectiveLang, 'Coffee break', 'Kahve molasında');
+    let humanStatus = isKilledWorker
+      ? L(effectiveLang, 'Stopped', 'Sonlandırıldı')
+      : (isActive
+          ? (lastHist?.humanStatus || L(effectiveLang, 'Planning', 'Planlıyor'))
+          : L(effectiveLang, 'Coffee break', 'Kahve molasında'));
     if (isActive && style.isOrch && s.inExecPhase) {
       stateKind = 'handoff';
       humanStatus = L(effectiveLang, 'Handed off (Hydrogen)', 'Devretti (Hydrogen)');
@@ -1580,30 +1828,42 @@ function buildLiveSnapshotInternal(currentConvId, scope = 'current', lang = 'en'
       ? `${subInfo.role} (${shortId})`
       : `${style.shortModel}${s.id === safeConvId ? L(effectiveLang, ' · This Chat', ' · Bu Sohbet') : ` (${shortId})`}`;
 
-    const humanSummary = isActive
-      ? (lastHist?.summary || (s.latestPrompt ? L(effectiveLang, `Working on "${s.latestPrompt}"`, `"${s.latestPrompt}" üzerinde çalışıyor`) : L(effectiveLang, 'Active session', 'Aktif oturum')))
-      : (s.latestPrompt ? L(effectiveLang, `Last topic: "${s.latestPrompt}"`, `Son konu: "${s.latestPrompt}"`) : L(effectiveLang, 'Waiting for next task.', 'Yeni görev bekliyor.'));
+    const humanSummary = isKilledWorker
+      ? L(effectiveLang, 'Swarm worker terminated.', 'Swarm çalışanı sonlandırıldı.')
+      : (isActive
+          ? (lastHist?.summary || (s.latestPrompt ? L(effectiveLang, `Working on "${s.latestPrompt}"`, `"${s.latestPrompt}" üzerinde çalışıyor`) : L(effectiveLang, 'Active session', 'Aktif oturum')))
+          : (s.latestPrompt ? L(effectiveLang, `Last topic: "${s.latestPrompt}"`, `Son konu: "${s.latestPrompt}"`) : L(effectiveLang, 'Waiting for next task.', 'Yeni görev bekliyor.')));
+
+    const roleLabel = isSwarmWorker
+      ? (subInfo.memberRole === 'worker' ? L(effectiveLang, 'Swarm Worker', 'Swarm Çalışanı') : subInfo.memberRole)
+      : (isSubagent
+          ? `${L(effectiveLang, 'Subagent', 'Alt Ajan')} (${subInfo.typeName})`
+          : (isSwarmCoord
+              ? L(effectiveLang, 'Swarm Coordinator', 'Swarm Koordinatörü')
+              : (style.isOrch ? 'Orchestrator' : L(effectiveLang, 'Main Agent', 'Ana Ajan'))));
+
+    const handoffNote = isSwarmCoord
+      ? `${s.swarmInfo.title ? `${s.swarmInfo.title} · ` : ''}${L(effectiveLang, `${s.swarmInfo.activeWorkerCount} swarm worker${s.swarmInfo.activeWorkerCount === 1 ? '' : 's'}`, `${s.swarmInfo.activeWorkerCount} swarm çalışanı`)}`
+      : (style.isOrch
+          ? (s.inExecPhase
+              ? L(effectiveLang, 'Phase 2 → Execution running on Hydrogen', 'Aşama 2 → Uygulama Hydrogen modelinde')
+              : L(effectiveLang, 'Phase 1 → Planning & codebase analysis', 'Aşama 1 → Planlama ve analiz fazı'))
+          : (s.firstPrompt ? `${L(effectiveLang, 'Topic', 'Konu')}: ${s.firstPrompt.slice(0, 56)}` : ''));
 
     agents.push({
       id: s.id,
       conversationId: s.id,
       name: displayName,
       modelBadge: style.badge,
-      role: isSubagent
-        ? `${L(effectiveLang, 'Subagent', 'Alt Ajan')} (${subInfo.typeName})`
-        : (style.isOrch ? 'Orchestrator' : L(effectiveLang, 'Main Agent', 'Ana Ajan')),
+      role: roleLabel,
       provider: 'antigravity',
       providerLabel: 'Antigravity',
-      category: isActive ? category : (isSubagent ? 'swarm' : 'idle'),
+      category: isActive || isSwarmCoord ? category : (isSubagent ? 'swarm' : 'idle'),
       status: isActive ? 'active' : 'idle',
       stateKind,
       humanStatus,
       humanSummary,
-      handoffNote: style.isOrch
-        ? (s.inExecPhase
-            ? L(effectiveLang, 'Phase 2 → Execution running on Hydrogen', 'Aşama 2 → Uygulama Hydrogen modelinde')
-            : L(effectiveLang, 'Phase 1 → Planning & codebase analysis', 'Aşama 1 → Planlama ve analiz fazı'))
-        : (s.firstPrompt ? `${L(effectiveLang, 'Topic', 'Konu')}: ${s.firstPrompt.slice(0, 56)}` : ''),
+      handoffNote,
       tool: lastHist?.tool || (isActive ? 'thinking' : 'idle'),
       target: lastHist?.target || (s.latestPrompt ? s.latestPrompt.slice(0, 48) : L(effectiveLang, 'Ready', 'Hazır')),
       thinking: s.latestThinking || (s.latestPrompt ? `${L(effectiveLang, 'Request', 'İstek')}: "${s.latestPrompt}"` : L(effectiveLang, 'Waiting for message.', 'Yeni mesaj bekleniyor.')),
@@ -1612,7 +1872,9 @@ function buildLiveSnapshotInternal(currentConvId, scope = 'current', lang = 'en'
       elapsedSec: Math.max(1, Math.round((s.lastTsMs - s.firstTsMs) / 1000)),
       shirtColor: style.shirt,
       parentId: subInfo ? subInfo.parentId : null,
-      parentName: subInfo ? `${L(effectiveLang, 'Chat', 'Oturum')} ${subInfo.parentId.slice(0, 6)}` : null,
+      parentName: subInfo
+        ? (isSwarmWorker ? L(effectiveLang, 'Swarm Coord', 'Koordinatör') : `${L(effectiveLang, 'Chat', 'Oturum')} ${subInfo.parentId.slice(0, 6)}`)
+        : null,
       propType: isActive ? (lastHist?.propType || (category === 'orchestrator' ? 'board' : 'plant')) : 'coffee',
       mtimeMs: s.mtimeMs,
       history: s.history.slice(-3).length ? s.history.slice(-3) : [{ time: fmtHMS(s.mtimeMs), summary: humanSummary, tech: style.badge }],
